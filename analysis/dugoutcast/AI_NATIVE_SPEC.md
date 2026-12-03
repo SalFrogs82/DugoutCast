@@ -32,6 +32,12 @@ The owner can change any line by replying; the architecture and tests follow the
 | **P2, later** | CAP-16 written recap · CAP-17 ask the booth (text) · CAP-18 crowd/organ sweeteners | Nice to have; nothing in the core depends on them. |
 | **Dropped** | CAP-19 ball/player tracking overlays and pitch telemetry · CAP-20 canned demo games · CAP-21 real-time voice booth | 19 and 20 were fake in the legacy app and cannot be made real from phone or stream footage; 21 was broken and is not part of "watch the broadcast." |
 
+**Changed after the architecture critique (2026-12-03), also on the owner's behalf:** CAP-02 gains an optional
+line score (runs per half-inning) as a cheap scoring anchor for films with no on-screen scoreboard (RB-031); CAP-10's
+burned-in scorebug moves to P1 (it forces a full video re-encode); seven server rules and one web rule were added for
+gaps the critique found (section H). A **feasibility gate** on real films (`REIMAGINED_ARCHITECTURE.md`, "Phase 0")
+must pass before launch; if out accuracy is weak there, CAP-11 (fix-the-call editor) becomes P0.
+
 P0 discussion items carried to the architecture checkpoint: none (no `RULE_REVIEWS.json` exists; no legacy rule was
 marked wrong or discuss by a person).
 
@@ -44,7 +50,7 @@ were watching a professional broadcast."* Priorities are the Checkpoint 1 decisi
 | ID | Capability | Priority | Legacy basis |
 |---|---|---|---|
 | CAP-01 | **Upload a full game film** (up to 3 h / 20 GB, phone formats, resumable) | P0 | Upload modal (`VideoUploadModal.tsx`), defect: only 9 s ever analysed |
-| CAP-02 | **Game setup**: team names, home/away, our side, innings, rosters (jersey → name), announcer style | P0 | Team strings and personas hard-coded (`mockScenarios.ts`) |
+| CAP-02 | **Game setup**: team names, home/away, our side, innings, rosters (jersey → name), announcer style, optional line score or final score as a scoring anchor | P0 | Team strings and personas hard-coded (`mockScenarios.ts`) |
 | CAP-03 | **Ingest**: probe, playback copy that works in every browser, split into analysis windows | P0 | none (browser canvas frames only) |
 | CAP-04 | **Whole-film play detection**: every pitch and play with timestamps, outcome, batter jersey when visible, confidence | P0 | `/api/analyze-video` intent (`server.ts:34-294`); prompt never sent |
 | CAP-05 | **Game-state engine**: count, outs, inning, half, bases, score derived by softball rules from the plays; cross-checked against an on-screen scorebug when one is visible | P0 | Static scoreboard (`broadcast.ts:1-14`) |
@@ -52,7 +58,7 @@ were watching a professional broadcast."* Priorities are the Checkpoint 1 decisi
 | CAP-07 | **Voiced commentary**: distinct voices per booth role, energy follows the moment | P0 | `/api/generate-tts`, dead `/api/generate-dual-tts` (`server.ts:433-557`) |
 | CAP-08 | **Broadcast player**: film + commentary audio in sync, captions, live scorebug from game state, play list to jump to any play, original-audio level control | P0 | Player + captions (`VideoTrackingPlayer.tsx`), capped at the mock clip length |
 | CAP-09 | **Progress and honest failure**: per-stage progress, clear errors, retry; no canned substitutes | P0 | Every legacy endpoint returned 200 with canned data on failure |
-| CAP-10 | **Export a broadcast MP4** (film + mixed commentary, optional burned-in scorebug) and captions file | P0 | `Download` / `Share2` icons imported, never built (`App.tsx:21-22`) |
+| CAP-10 | **Export a broadcast MP4** (film + mixed commentary) and captions file; burned-in scorebug is P1 | P0 | `Download` / `Share2` icons imported, never built (`App.tsx:21-22`) |
 | CAP-11 | **Fix-the-call editor**: correct, insert or delete a play; state and commentary re-derive from that point | P1 | none (new; makes AI mistakes recoverable) |
 | CAP-12 | **Re-voice / restyle**: change style or roster and regenerate the whole broadcast or one line | P1 | Persona switch + "Flash Live Call" (`CommentatorBoothPanel.tsx`) |
 | CAP-13 | **Accounts and private games**: sign in, list my games, delete a game and all its media | P0 | none (no auth, nothing persisted) |
@@ -184,7 +190,7 @@ info: { title: DugoutCast API, version: 0.1.0 }
 servers: [{ url: "${APP_URL}" }]
 components:
   securitySchemes:
-    session: { type: apiKey, in: cookie, name: dc_session }
+    session: { type: apiKey, in: cookie, name: dc.session_token }   # better-auth session cookie with cookiePrefix "dc"
   schemas:
     TeamSide: { type: string, enum: [home, away] }
     RosterEntry:
@@ -206,10 +212,18 @@ components:
         opponentRoster: { type: array, maxItems: 40, items: { $ref: "#/components/schemas/RosterEntry" } }
         scheduledInnings: { type: integer, minimum: 1, maximum: 12, default: 7 }
         announcerStyle: { type: string, enum: [national_tv, homer_dugout, analytical_coach, retro_radio], default: national_tv }
-        filmStartsAt: { type: string, description: "Optional MM:SS / H:MM:SS where the first pitch happens" }
+        filmStartsAt: { type: string, description: "Optional MM:SS / H:MM:SS where the first pitch happens; analysis starts here" }
+        lineScore:
+          description: "Optional scoring anchor from the scorebook or GameChanger (RB-031)"
+          type: object
+          properties:
+            away: { type: array, items: { type: [integer, "null"] }, description: "Runs per inning, top halves; null = unknown" }
+            home: { type: array, items: { type: [integer, "null"] }, description: "Runs per inning, bottom halves; null = unknown or not played" }
+        finalScore: { type: object, properties: { home: { type: integer }, away: { type: integer } }, description: "Optional anchor when no line score is known" }
     GameStatus:
       type: string
-      enum: [draft, uploading, queued, ingesting, analyzing, scoring, writing, voicing, rendering, ready, needs_review, failed]
+      enum: [draft, uploading, queued, ingesting, analyzing, scoring, commentating, assembling, ready, needs_review, failed]
+      description: "`ready` means playable in the browser; the broadcast MP4 has its own status (Game.broadcast)"
     StageProgress:
       type: object
       properties:
@@ -226,7 +240,19 @@ components:
         progress: { type: array, items: { $ref: "#/components/schemas/StageProgress" } }
         durationSec: { type: number }
         error: { type: [string, "null"] }
+        failedStage: { type: [string, "null"] }
+        reviewItems:
+          type: array
+          description: "Ranges that need a person's eye (RB-017, RB-031, RB-046, RB-070)"
+          items: { type: object, properties: { stage: { type: string }, fromSec: { type: number }, toSec: { type: number }, reason: { type: string } } }
+        broadcast:
+          type: object
+          properties:
+            status: { type: string, enum: [none, queued, rendering, done, failed] }
+            done: { type: integer }
+            total: { type: integer }
         finalScore: { type: object, properties: { home: { type: integer }, away: { type: integer } } }
+        aiCostUsd: { type: number }
         createdAt: { type: string, format: date-time }
     GameState:
       type: object
@@ -282,6 +308,23 @@ paths:
     patch: { summary: Edit setup (names, roster, style). Style or roster change offers commentary regeneration }
     delete: { summary: Delete the game and every stored artifact, including files held by the AI provider }
   /api/games/{id}/upload:
+    get:
+      summary: Resume an interrupted upload (RB-008)
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  uploadId: { type: string }
+                  fileName: { type: string }
+                  sizeBytes: { type: integer }
+                  lastModified: { type: integer, description: "File.lastModified the client declared" }
+                  partSizeBytes: { type: integer }
+                  uploaded: { type: array, items: { type: object, properties: { partNumber: { type: integer }, etag: { type: string } } } }
+                  missing: { type: array, items: { type: object, properties: { partNumber: { type: integer }, url: { type: string } } } }
+        "404": { description: No upload in progress }
     post:
       summary: Start a resumable multipart upload of the original film
       requestBody:
@@ -292,6 +335,7 @@ paths:
               required: [fileName, sizeBytes, contentType]
               properties:
                 fileName: { type: string }
+                lastModified: { type: integer }
                 sizeBytes: { type: integer, maximum: 21474836480 }
                 contentType: { type: string, enum: [video/mp4, video/quicktime, video/webm, video/x-matroska] }
       responses:
@@ -315,7 +359,13 @@ paths:
               properties:
                 uploadId: { type: string }
                 parts: { type: array, items: { type: object, properties: { partNumber: { type: integer }, etag: { type: string } } } }
-      responses: { "202": { description: Queued } }
+      responses:
+        "202": { description: Queued }
+        "422": { description: Stored size over the limit or different from the declared size; the object is deleted (RB-007) }
+  /api/games/{id}/retry:
+    post:
+      summary: Resume a failed or needs_review game from its failed stage, skipping finished units (RB-069)
+      responses: { "202": { description: Queued }, "409": { description: Game is not failed or needs_review } }
   /api/games/{id}/plays:
     get: { summary: Play log with derived game state before/after each play }
     post: { summary: Insert a play the model missed (source=user); re-derives state from that point }
@@ -333,12 +383,12 @@ paths:
     post: { summary: Re-write one line (the legacy "fast call"), then re-voice it }
   /api/games/{id}/media/{kind}:
     get:
-      summary: Short-lived signed redirect to a stored artifact
+      summary: Short-lived signed redirect to a stored artifact; with `Accept: application/json` returns `{ url, expiresAt }` instead (RB-113)
       parameters:
         - { name: kind, in: path, required: true, schema: { type: string, enum: [playback, commentary_audio, captions_vtt, broadcast_mp4, poster] } }
       responses: { "302": { description: Redirect to a signed URL (or a ranged local file in dev) } }
   /api/games/{id}/render:
-    post: { summary: Render the broadcast MP4 (film + mixed commentary + optional scorebug), returns 202 }
+    post: { summary: Render the broadcast MP4 (film + mixed commentary; video stream copied, audio re-encoded), returns 202 }
   /api/announcers:
     get: { summary: Announcer styles and the voice assigned to each booth role }
 ```
@@ -362,6 +412,9 @@ operations:
 ```
 
 ### Background jobs (internal queue, AsyncAPI-style)
+
+> Superseded by the job design in `REIMAGINED_ARCHITECTURE.md` (one chain of stage jobs per game with per-unit
+> checkpoint rows). The table below is kept as the original intent.
 
 | Queue | Payload | Produces | Retries |
 |---|---|---|---|
@@ -447,7 +500,7 @@ deterministic game-state rules code; "the model" is any AI model call; "fake" me
 **RB-006 · web · P0 · fix BR-002, BR-005 · Upload screen validates and recovers**
 - Given the new-game screen
 - When the user picks a file
-- Then a non-video type or a file over 20 GiB is rejected before any upload with a plain message; otherwise the upload shows percent progress, retries a failed part up to 3 times, and on final failure shows the server's error text and a Retry button (never an endless spinner).
+- Then a non-video type or a file over 20 GiB is rejected before any upload with a plain message; otherwise the upload shows percent progress, retries a failed part up to 3 times, and on final failure shows the server's error text and a Retry button (never an endless spinner). After a page reload, re-picking the same file (same name, size and last-modified time) resumes from the parts the server already has (RB-008).
 
 ### B. Analysis windows and play detection (server)
 
@@ -458,7 +511,7 @@ deterministic game-state rules code; "the model" is any AI model call; "fake" me
 - Example: `D` = 1000 → `[0,480]`, `[460,940]`, `[920,1000]`. `D` = 480 → `[0,480]`.
 
 **RB-011 · server · P0 · fix BR-009 · Model timestamps map to the film timeline**
-- Given window `[460,940]` and a model event at `01:05` relative to the window
+- Given window `[460,940]` and a model event at `65.0` seconds relative to the window (the observation schema asks for seconds with one decimal, not `m:ss`)
 - When the result is parsed
 - Then the event's absolute time is 525.0 s; an event whose absolute time falls outside its window is discarded and counted in the window's diagnostics.
 
@@ -577,13 +630,14 @@ Initial state: inning 1, top, 0 outs, 0-0 count, bases empty, score 0-0. The top
 
 **RB-044 · server · P0 · fix BR-013, BR-044, BR-045 · Names come from the roster, never from thin air**
 - Given a roster with `#7 Jordan Lee` and a play whose batter jersey is `7`
-- When its line is written, Then the batter may be named "Jordan Lee" or "Lee".
-- Given a play with no jersey or a jersey not on the roster, Then the line names no batter (e.g. "the Hawks' leadoff hitter"), and the validator rejects any line containing a person's name that is not on either roster or the booth.
+- When its line is written, Then the model refers to players only through slots (`{batter}`, `{batter.last}`, `{fielder:6}`, `{runner:2}`, `{pitcher}`) and code fills them from the roster, so the batter is named "Jordan Lee" or "Lee".
+- Given a play with no jersey or a jersey not on the roster, Then the slot fills with a role phrase (e.g. "the Hawks' leadoff hitter").
+- And the backstop validator rejects a line containing a capitalised word that is not on the allow-list (both rosters, the booth, both team names, softball terms) or an unknown slot.
 
 **RB-045 · server · P0 · new · Commentary agrees with the scoreboard**
 - Given a play whose `stateAfter` score is away 3, home 2
-- When a line states a score (e.g. "it's 3-1")
-- Then the validator rejects it and the line is regenerated; the same holds for stated outs and inning.
+- When a line refers to the score, outs, inning or count, Then the model writes a slot (`{score}`, `{outs}`, `{inning}`, `{count}`) and code fills it from the play's state ("3-2 Hawks").
+- And the backstop validator rejects a line with bare digits next to score, out or inning words (e.g. "it's 3-1"); the line is regenerated within the half-inning's attempt budget.
 
 **RB-046 · server · P0 · fix BR-021, BR-022, BR-032, BR-036 · No canned commentary**
 - Given the text model fails for a half-inning after retries
@@ -653,9 +707,9 @@ Initial state: inning 1, top, 0 outs, 0-0 count, bases empty, score 0-0. The top
 - Then it receives a `status` event immediately and `progress` events as windows, half-innings and lines complete, and the stream closes after `ready`, `needs_review` or `failed`.
 
 **RB-063 · server · P0 · new · Jobs are idempotent**
-- Given `game.analyze-window` for window 3 runs twice (a retry after a crash)
+- Given any stage job runs twice for the same game (a retry after a crash)
 - When both finish
-- Then window 3's plays are stored once.
+- Then each unit's output is stored once: window 3's plays once; re-scoring keeps play ids (plays are keyed by window and event index); a half-inning's lines are replaced, not duplicated; there is one audio file per (line, generation).
 
 **RB-064 · server · P0 · new (NFR-09) · Only the owner sees a game**
 - Given user A's game
@@ -710,6 +764,7 @@ Initial state: inning 1, top, 0 outs, 0-0 count, bases empty, score 0-0. The top
 **RB-106 · web · P0 · keep BR-070, fix BR-071 · Two volume controls and a real mute**
 - Given the player
 - Then commentary and field audio have separate volume controls; mute silences both, and nothing (no line, no effect) plays while muted.
+- And this holds on iOS Safari: volume is applied through Web Audio gain nodes, never through the media elements' `volume` property (which iOS ignores).
 
 **RB-107 · web · P0 · fix BR-030, BR-024 · Progress screen**
 - Given a game that is processing
@@ -736,6 +791,50 @@ Initial state: inning 1, top, 0 outs, 0-0 count, bases empty, score 0-0. The top
 - Given a ready game with a rendered broadcast
 - Then a Download button fetches the broadcast MP4 through the signed media URL; before rendering finishes it shows progress instead.
 
+### H. Added after the architecture critique (server, web)
+
+**RB-007 · server · P0 · new (critique H7) · The size limit is enforced on what actually arrived**
+- Given an upload declared as 1,000,000,000 bytes
+- When `POST /api/games/{id}/upload/complete` is called
+- Then the server lists the parts itself and checks the stored object; if it is over 20 GiB or its size differs from the declared size, the object is deleted, the game stays in `draft` and the response is `422` naming `sizeBytes`.
+
+**RB-008 · server · P0 · new (critique H7) · An interrupted upload resumes**
+- Given an upload with parts 1–3 of 10 stored
+- When the client calls `GET /api/games/{id}/upload`
+- Then it returns parts 1–3 with their ETags, the declared file name, size and last-modified time, and freshly signed URLs for parts 4–10 only.
+
+**RB-031 · server · P0 · new (critique B2) · An owner-entered line score anchors the engine**
+- Given a setup line score of away `[0, 2, 0, 1]` and a film with no on-screen scoreboard
+- When the engine's runs for the top of the 2nd come to 1
+- Then the line score wins: the state at the end of that half-inning is corrected to it and every later state is recomputed from it (as RB-029 does for the scorebug), the half-inning's last scoring play is flagged `line_score_mismatch`, and the game lists the half-inning in `reviewItems`. A final score alone corrects only the final state and adds one review item if it differs.
+
+**RB-069 · server · P0 · new (critique H6) · A failed game can be retried from where it failed**
+- Given a game `failed` at stage `analyze`, with windows 0–5 analysed and window 6 failed
+- When the owner calls `POST /api/games/{id}/retry`
+- Then the response is `202`, the game returns to `queued`, and the analyze stage sends only window 6 and later to the model; a game that is not `failed` or `needs_review` gets `409`.
+
+**RB-070 · server · P0 · new (critique H2) · AI spend has hard ceilings**
+- Given `MAX_GAME_AI_USD` = 5 and a game whose ledgered AI cost has reached 5
+- When the next model call for that game is about to be made
+- Then no call is made, the game becomes `needs_review` with a review item "cost ceiling reached", and the `ai_call` ledger shows every billed call.
+- And when the day's total reaches `MAX_DAILY_AI_USD`, new games stay `queued` with a plain message that processing is paused until tomorrow.
+- And the worker refuses to start with `AI_PROVIDER=fake` when `NODE_ENV=production`; fake output is always recorded with model `fake`.
+
+**RB-071 · server · P0 · new (critique H3) · No game is stuck silently**
+- Given a game in `queued`, `ingesting`, `analyzing`, `scoring`, `commentating` or `assembling` with no active job, not paused by the daily ceiling (RB-070), and no progress update for `STUCK_AFTER_MIN` (default 30) minutes
+- When the watchdog runs (every 5 minutes)
+- Then the game becomes `failed` at its current stage with the message "Processing stopped unexpectedly" and can be retried (RB-069).
+
+**RB-072 · server · P0 · new (critique H6, NFR-10) · Old games are deleted on schedule**
+- Given `RETENTION_DAYS` = 90, one game created 91 days ago and one created 89 days ago
+- When the daily retention job runs
+- Then the first is deleted exactly as RB-065 deletes a game and the second is kept.
+
+**RB-113 · web · P0 · new (critique H5) · A long film keeps playing after its links expire**
+- Given a 2-hour film whose signed media URLs expire after 1 hour
+- When a media request fails with 403, or a URL is within 5 minutes of its `expiresAt`
+- Then the player fetches fresh URLs from `/api/games/{id}/media/{kind}` (JSON form) and restores the position and play/pause state of both film and commentary.
+
 ### Legacy rules deliberately not carried forward
 
 | Legacy rules | Why dropped |
@@ -757,8 +856,8 @@ Initial state: inning 1, top, 0 outs, 0-0 count, bases empty, score 0-0. The top
 
 | Service | Rules |
 |---|---|
-| `server` | RB-001 – RB-005, RB-010 – RB-017, RB-020 – RB-030, RB-040 – RB-049, RB-050 – RB-055, RB-060 – RB-068 |
-| `web` | RB-006, RB-100 – RB-112 |
+| `server` | RB-001 – RB-005, RB-007, RB-008, RB-010 – RB-017, RB-020 – RB-031, RB-040 – RB-049, RB-050 – RB-055, RB-060 – RB-072 |
+| `web` | RB-006, RB-100 – RB-113 |
 
 ## Open questions (not blocking the build)
 
@@ -767,7 +866,8 @@ Initial state: inning 1, top, 0 outs, 0-0 count, bases empty, score 0-0. The top
 2. **Who is the booth?** The legacy names "Dan Miller" and "Jessica Vance" are kept as defaults in the style catalog;
    their headshots were AI-generated (BUSINESS_RULES.md, instruction-like text section) and are not carried over.
 3. **Camera angles.** Detection quality depends on the film (behind-the-plate stream vs. a parent's phone in the
-   stands). The first real games should be used to tune window length, frame rate and prompts; the per-game cost and
-   flag counts (RB-016, RB-047) are the measurements.
+   stands). The Phase 0 feasibility gate in `REIMAGINED_ARCHITECTURE.md` measures it on hand-labelled real films and
+   sets window length, frame rate, media resolution and model before launch; afterwards the per-game cost and flag
+   counts (RB-016, RB-047) are the running measurements.
 4. **Pricing.** NFR-05 targets under US$3 of AI cost per 2-hour game, which leaves room for a per-game price; set it
    once the cost is measured on real films.
