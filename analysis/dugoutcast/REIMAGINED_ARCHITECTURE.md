@@ -10,7 +10,7 @@ worker*), `AI_NATIVE_SPEC.md` (capabilities, contracts, 71 behavior rules), `DAT
 
 | Decision | Cost of reversing it later |
 |---|---|
-| Google Gemini as the only AI vendor (video, text, speech) | Medium: adapters sit behind three ports (`VideoObserver`, `ScriptWriter`, `Voice`); a second vendor is one adapter each plus prompt tuning. |
+| Google Gemini as the only AI vendor (video, text, speech) | Medium: adapters sit behind three ports (`VideoObserver`, `ScriptWriter`, `Voice`); a second vendor is one adapter each plus prompt tuning. **Revised by the owner on 2026-12-03:** Gemini keeps the video; the script writer is a setting (Gemini or Claude, chosen by comparison); custom voices are planned (see "Script and voice providers"). |
 | Cloudflare R2 for film storage | Low: S3 API; any S3-compatible store is a config change plus bucket CORS/lifecycle setup. |
 | Railway to host the api and worker, with Railway's Postgres 18 | Low: one Docker image and env vars; any container host with a persistent volume and always-on worker works. |
 | Email sign-in only (magic link plus 6-digit code), invite list until payments ship | Low: better-auth adds OAuth providers as plugins. |
@@ -328,6 +328,56 @@ measurements**; Phase 0 replaces them.
 split the HEVC transcode by the same windows across the pool and concatenate; a larger worker for that job.
 Phase 0 measures which is needed.
 
+### Script and voice providers (owner decisions, 2026-12-03)
+
+The owner reviewed the vendor decision after the build-out: *"Claude doesn't have to do all 3, Gemini can watch the
+film. I don't have the announcers' voices yet."* Two answers followed: try both script writers and then decide, and
+plan for custom announcer voices now. Gemini still watches the film (it takes long video with its audio, and nothing
+else in the design changes).
+
+**Script writer: a setting, chosen by comparison (built).** `SCRIPT_PROVIDER` is `gemini` (default) or `claude`.
+- **Claude writer:** `src/ai/claude/index.ts` on `@anthropic-ai/sdk`, behind the same `ScriptWriter` port.
+  - It sends the unchanged `script.v1` request: the instruction is the system prompt and the data block is the user
+    turn.
+  - It uses structured output (the script schema as `output_config.format`), adaptive thinking, and `CLAUDE_EFFORT`
+    (default `medium`).
+  - Server-side refusal fallback names `CLAUDE_FALLBACK_MODEL`, so one false-positive refusal is not an outage.
+  - SDK retries are off; the guard owns retries, timeouts and the ledger row.
+  - The ledger records the model that actually served the call, so both the main and the fallback model need a price.
+- **The worker refuses to start** while any configured model (video, writer and fallback, TTS) has no price in
+  `AI_PRICES_JSON`, and it names the missing models. This closes the loop that used to retry `analyze` without end on
+  an unpriced model. If a price disappears while the worker runs, `analyze` stops at once: the game fails at that
+  stage with an honest message and an alert.
+- **Comparison:** `scripts/compare-writers.ts <gameId>` sends each half-inning's identical request to both writers.
+  - It puts every script through the stage's own checks (`checkScript`) and writes a Markdown report: the filled lines
+    side by side, usable scripts, tokens, cost and time.
+  - It defaults to two half-innings, to keep a first run cheap.
+  - It saves nothing to the game and is outside the ledger; the report is the record. The report holds roster names,
+    so it is git-ignored.
+  - The decision rule: the writer whose scripts pass the checks more often wins; on a tie, the one the owner prefers to
+    listen to, then the cheaper one.
+- **Known limit, visible in the report:** the name backstop flags an uncommon word at the start of a sentence (for
+  example "Bouncer to short") as an unknown name. That costs a regeneration and is deliberate (a wrong name on a
+  child's highlight is worse than a retry).
+
+**Custom announcer voices: designed, not built.** Gemini's prebuilt voices stay for launch. The swap is one adapter
+behind the existing `Voice` port; nothing upstream changes. The service is ElevenLabs (voice cloning plus a
+text-to-speech API), checked when the adapter is built.
+
+| Piece | Design |
+|---|---|
+| Settings | `VOICE_PROVIDER` = `gemini` (default) or `elevenlabs`; `ELEVENLABS_API_KEY`; `ELEVENLABS_TTS_MODEL`; `CUSTOM_VOICES_JSON` maps a style and role to a voice ID, e.g. `{"classic":{"play_by_play":"<voice id>","color":"<voice id>"}}`. Voice IDs are config, not code, like model IDs. |
+| Where the voice is chosen | `voiceFor(style, speaker)` returns the custom voice ID when the provider is `elevenlabs` and the map has one, else the Gemini voice. A missing entry falls back to the Gemini voice for that role, never to another custom voice. A game's two roles always keep their own voices all game (RB-050). |
+| Audio format | Ask for raw 16-bit mono PCM at 24 kHz and return it as `audio/L16;codec=pcm;rate=24000`. `decodeTtsAudio`, `fitLine` and the track builder then work unchanged. A different rate is rejected by the existing format check, not resampled. |
+| Delivery | Text-to-speech takes no free-text stage direction. `energy` maps to the voice settings instead: lower stability for big moments, higher for calm lines. Tempo stays in code (`speedUp`, `fitLine`), as it is for Gemini. `direction` is ignored by this adapter, and `voice.v2` records that the request changed. |
+| Cost | Priced per character, not per token. Add `charsIn` to `Usage` and `inPerKChar` to `ModelPrice`; `costUsd` adds them. The start-up price check covers the TTS model whichever provider is set. |
+| Errors and quotas | Same `ModelHttpError` mapping as the other adapters (429 with retry-after, 5xx retried, 401/403 fail fast). The character allowance of the plan works like Gemini's daily quota: the game pauses instead of retrying. |
+| Consent | Clone only voices whose owners agreed in writing to this use. Use the service's own voice verification for each clone, and keep the signed consent with the voice ID. A cloned voice never reads a name that came from the film, only names from the owner's roster (already true: slots are filled from the roster). |
+| Tests | An adapter unit test with a fake HTTP client (request shape, PCM mime type, usage in characters, error mapping); one opt-in live test like the Gemini and Claude ones; the pipeline acceptance suite stays on the fake voice. |
+
+The order of work, when the voices exist: record and verify the two clones, add the price fields (TDD), then the
+adapter and the setting, then one real game voiced both ways and compared by ear.
+
 ## web: internal design
 
 ```
@@ -380,6 +430,7 @@ day prototyping two-element sync and the Web Audio mixer on iOS Safari** (*criti
 | Cloudflare R2 | S3 API with signed multipart uploads for multi-GB films, and no egress fees for video playback. |
 | FFmpeg 9 (pinned static build) | The standard for probe, remux/transcode and render; spawned without a shell. |
 | Google Gemini API (paid tier) via `@google/genai` | Accepts long video with audio natively; one vendor for video, script and TTS. Paid tier because the films show minors (*critique M4*). Models are config (NFR-12). |
+| Claude API via `@anthropic-ai/sdk` (optional script writer) | The owner asked to compare writers; same port, same request, structured output and a refusal fallback. Off unless `SCRIPT_PROVIDER=claude`. |
 | Railway | Always-on worker with a persistent volume, managed Postgres 18 image, one Docker image for both services; lowest operations load for one founder. |
 | Resend (SMTP) | Sign-in and alert emails over plain SMTP, so changing provider is an env change. |
 | React 19 + Vite 8 + Tailwind 4 | Current, fast toolchain; Tailwind keeps the UI small and consistent. |
@@ -410,6 +461,8 @@ versions come from the npm registry.
 | TanStack Query | 5.108.4 | none published | npm registry, 2026-12-03 | supported |
 | Vitest | 5.1.2 | none published | npm registry, 2026-12-03 | supported |
 | `@google/genai` SDK | 3.7.0 | none published | npm registry (engines node >=22), 2026-12-03 | supported |
+| `@anthropic-ai/sdk` (optional script writer) | 1.16.0 | none published | npm registry (installed and type-checked), 2026-12-03 | supported |
+| Claude script model / refusal fallback | `claude-opus-5-5` / `claude-opus-4-8` | no retirement announced | Anthropic model and pricing tables (claude-api reference, 2026-11), 2026-12-03; not yet called live from this project | supported |
 | FFmpeg | 9.0.2 static build, sha256 recorded in the Dockerfile | none published | ubuntuhandbook.org, phoronix.com, archlinux.org package page via search (9.0 2026-08-04; 9.0.2 2026-09-19), 2026-12-03 | supported |
 | Gemini video + text model | `gemini-4-hydrogen` | no retirement announced | 9to5google.com, vercel.com changelog via search (GA 2026-11-12; third-party sources), 2026-12-03 | supported |
 | Gemini TTS model | `gemini-3.8-flash-tts` | no shutdown date announced | ai.google.dev deprecations page via search (released 2026-09-22; named replacement for the retired TTS previews), 2026-12-03 | supported |

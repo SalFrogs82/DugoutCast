@@ -25,9 +25,28 @@ Not retried: the game pauses (`paused_until`, plain message to the owner) and it
 
 ## Model retired or renamed
 
-Set `GEMINI_VIDEO_MODEL`, `GEMINI_TEXT_MODEL` or `GEMINI_TTS_MODEL`, add its price to `AI_PRICES_JSON` (a model with
-no price is refused before any call), restart the worker, and run `npm run test:live` plus
-`node scripts/feasibility.ts` on a reference film before re-enabling uploads.
+Set `GEMINI_VIDEO_MODEL`, `GEMINI_TEXT_MODEL` or `GEMINI_TTS_MODEL`, add its price to `AI_PRICES_JSON` (the worker
+refuses to start while a configured model has no price, naming the model), restart the worker, and run `npm run test:live` plus
+`node scripts/feasibility.ts` on a reference film before re-enabling uploads. The same applies to `CLAUDE_SCRIPT_MODEL`
+and `CLAUDE_FALLBACK_MODEL` when Claude writes the script: both need a price, because the ledger records whichever
+one served the call.
+
+## Choose the script writer (Gemini or Claude)
+
+1. Set `ANTHROPIC_API_KEY` on the worker (a Claude Console API key) and add prices for `CLAUDE_SCRIPT_MODEL` and
+   `CLAUDE_FALLBACK_MODEL` to `AI_PRICES_JSON`. `.env.example` shows both.
+2. Check the key: with the worker's variables in the shell (`set -a; . ./.env; set +a`),
+   `RUN_LIVE_TESTS=1 npm run test:live` runs one half-inning through the real Claude writer (a few cents) and the
+   Gemini live tests if `GEMINI_API_KEY` is set.
+3. Compare on a game that has been scored, from `server/`:
+   `node --env-file=.env scripts/compare-writers.ts <gameId>` (two half-innings by default; `--halves all` for the whole
+   game, one paid call per writer per half-inning). It writes `compare-<gameId>.md`, which holds roster names: keep it
+   local.
+4. Switch by setting `SCRIPT_PROVIDER=claude` and restarting the worker. Games already past `commentate` keep their
+   script. Switch back by setting it to `gemini`.
+
+If Claude scripts start failing after a switch, the worker alert names the stage. Set `SCRIPT_PROVIDER=gemini`,
+restart, and press retry on the failed games.
 
 ## Deploy
 

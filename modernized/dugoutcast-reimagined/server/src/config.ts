@@ -3,7 +3,7 @@
 // there are no default values for any credential.
 
 import { z } from "zod";
-import type { PriceTable } from "./domain/cost.ts";
+import { hasPrice, type PriceTable } from "./domain/cost.ts";
 
 export type Role = "api" | "worker" | "dev";
 
@@ -53,6 +53,13 @@ const envSchema = z.object({
   GEMINI_VIDEO_MODEL: z.string().default("gemini-4-hydrogen"),
   GEMINI_TEXT_MODEL: z.string().default("gemini-4-hydrogen"),
   GEMINI_TTS_MODEL: z.string().default("gemini-3.8-flash-tts"),
+  /** Who writes the booth script: Gemini (default) or Claude. Gemini always watches the film and voices the lines. */
+  SCRIPT_PROVIDER: z.enum(["gemini", "claude"]).default("gemini"),
+  ANTHROPIC_API_KEY: z.string().optional(),
+  CLAUDE_SCRIPT_MODEL: z.string().default("claude-opus-5-5"),
+  /** Serves a request the main model declines (server-side refusal fallback); needs a price too. */
+  CLAUDE_FALLBACK_MODEL: z.string().default("claude-opus-4-8"),
+  CLAUDE_EFFORT: z.enum(["low", "medium", "high", "xhigh", "max"]).default("medium"),
   AI_PRICES_JSON: z.string().default("{}"),
   MAX_GAME_AI_USD: z.coerce.number().positive().default(5),
   MAX_DAILY_AI_USD: z.coerce.number().positive().default(50),
@@ -98,6 +105,9 @@ export interface Config {
     videoModel: string;
     textModel: string;
     ttsModel: string;
+    scriptProvider: "gemini" | "claude";
+    /** Set when ANTHROPIC_API_KEY is: the writer when SCRIPT_PROVIDER=claude, and scripts/compare-writers.ts. */
+    claude: { apiKey: string; model: string; fallbackModel: string; effort: "low" | "medium" | "high" | "xhigh" | "max" } | null;
     prices: PriceTable;
     maxGameUsd: number;
     maxDailyUsd: number;
@@ -128,8 +138,12 @@ export function loadConfig(source: Record<string, string | undefined>, role: Rol
   if (e.AI_PROVIDER === "fake" && e.NODE_ENV === "production") {
     throw new ConfigError("AI_PROVIDER=fake is refused when NODE_ENV=production", ["AI_PROVIDER"]);
   }
-  const aiConfigured = e.AI_PROVIDER === "fake" || Boolean(e.GEMINI_API_KEY);
-  if (!aiConfigured && (role === "worker" || role === "dev")) missing.push("GEMINI_API_KEY");
+  const claudeWrites = e.AI_PROVIDER !== "fake" && e.SCRIPT_PROVIDER === "claude";
+  const aiConfigured = e.AI_PROVIDER === "fake" || (Boolean(e.GEMINI_API_KEY) && (!claudeWrites || Boolean(e.ANTHROPIC_API_KEY)));
+  if (!aiConfigured && (role === "worker" || role === "dev")) {
+    if (!e.GEMINI_API_KEY) missing.push("GEMINI_API_KEY");
+    if (claudeWrites && !e.ANTHROPIC_API_KEY) missing.push("ANTHROPIC_API_KEY");
+  }
 
   if (e.STORAGE_DRIVER === "s3") {
     for (const k of ["STORAGE_ENDPOINT", "STORAGE_BUCKET", "STORAGE_ACCESS_KEY_ID", "STORAGE_SECRET_ACCESS_KEY"] as const) {
@@ -149,6 +163,14 @@ export function loadConfig(source: Record<string, string | undefined>, role: Rol
     prices = priceSchema.parse(JSON.parse(e.AI_PRICES_JSON));
   } catch {
     throw new ConfigError("AI_PRICES_JSON is not a valid price table", ["AI_PRICES_JSON"]);
+  }
+  // A process that calls models must be able to price every call, or the spend ceilings cannot hold (RB-070).
+  if (e.AI_PROVIDER !== "fake" && (role === "worker" || role === "dev")) {
+    const writerModels = claudeWrites ? [e.CLAUDE_SCRIPT_MODEL, e.CLAUDE_FALLBACK_MODEL] : [e.GEMINI_TEXT_MODEL];
+    const unpriced = [...new Set([e.GEMINI_VIDEO_MODEL, ...writerModels, e.GEMINI_TTS_MODEL])].filter((m) => !hasPrice(m, prices));
+    if (unpriced.length) {
+      throw new ConfigError(`AI_PRICES_JSON has no price for model(s): ${unpriced.join(", ")}`, ["AI_PRICES_JSON"]);
+    }
   }
   if (e.ANALYSIS_OVERLAP_SEC >= e.ANALYSIS_WINDOW_SEC) {
     throw new ConfigError("ANALYSIS_OVERLAP_SEC must be smaller than ANALYSIS_WINDOW_SEC", ["ANALYSIS_OVERLAP_SEC"]);
@@ -183,6 +205,11 @@ export function loadConfig(source: Record<string, string | undefined>, role: Rol
       videoModel: e.GEMINI_VIDEO_MODEL,
       textModel: e.GEMINI_TEXT_MODEL,
       ttsModel: e.GEMINI_TTS_MODEL,
+      scriptProvider: e.SCRIPT_PROVIDER,
+      claude:
+        e.ANTHROPIC_API_KEY
+          ? { apiKey: e.ANTHROPIC_API_KEY, model: e.CLAUDE_SCRIPT_MODEL, fallbackModel: e.CLAUDE_FALLBACK_MODEL, effort: e.CLAUDE_EFFORT }
+          : null,
       prices,
       maxGameUsd: e.MAX_GAME_AI_USD,
       maxDailyUsd: e.MAX_DAILY_AI_USD,

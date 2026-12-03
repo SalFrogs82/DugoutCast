@@ -5,3 +5,5 @@ coverage/
 .env
 .env.*
 !.env.example
+# Writer comparison reports (scripts/compare-writers.ts) hold roster names: keep them local.
+compare-*.md

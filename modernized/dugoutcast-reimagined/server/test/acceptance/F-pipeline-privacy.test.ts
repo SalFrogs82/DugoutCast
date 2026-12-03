@@ -4,16 +4,17 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { createFakeAi, createFakeObserver, type FakeObserver } from "../../src/ai/fake/index.ts";
+import { BudgetExceededError } from "../../src/ai/guard.ts";
 import { ModelHttpError } from "../../src/ai/ports.ts";
-import { CallTimeoutError, publicMessage, withRetry } from "../../src/ai/retry.ts";
+import { AI_MISCONFIGURED_MESSAGE, CallTimeoutError, publicMessage, withRetry } from "../../src/ai/retry.ts";
 import { AI_UNCONFIGURED_MESSAGE } from "../../src/api/routes/games.ts";
 import { ConfigError, loadConfig } from "../../src/config.ts";
 import { scoreGame } from "../../src/domain/engine/replay.ts";
-import { nextUtcMidnight } from "../../src/domain/cost.ts";
+import { nextUtcMidnight, UnknownPriceError } from "../../src/domain/cost.ts";
 import type { GameStatus } from "../../src/domain/types.ts";
 import { runRetention } from "../../src/jobs/cron/retention.ts";
 import { runWatchdog, STUCK_MESSAGE } from "../../src/jobs/cron/watchdog.ts";
-import { QUEUES } from "../../src/jobs/queue.ts";
+import { QUEUE_POLICIES, QUEUES } from "../../src/jobs/queue.ts";
 import { COST_CEILING_REASON } from "../../src/jobs/stages/analyze.ts";
 import { PAUSED_MESSAGE } from "../../src/jobs/stages/ingest.ts";
 import { runScore } from "../../src/jobs/stages/score.ts";
@@ -408,6 +409,49 @@ describe("F. Pipeline, errors and privacy", () => {
       ["test-video", 2.5, "ok"],
     ]);
     expect(g.aiCostUsd).toBe(5);
+  });
+
+  it("RB-070 a model with no price stops analyze at once: no model call, no endless retry; after the job's retries the game fails with a plain message and the windows can run again", async () => {
+    const observer = pricedObserver("unpriced-video");
+    h = await createHarness({ env: SMALL_WINDOWS, media: fakeMedia(30), ai: { ...createFakeAi(), observer } });
+    // Before the fix the window retried forever without yielding, which hangs the test run. Past 20 asks this wrapper
+    // ends the loop (as a used-up attempt budget) so the bug shows up as a failed assertion instead.
+    const real = h.ctx.guard;
+    let asked = 0;
+    h.ctx.guard = { call: (req, fn) => (++asked > 20 ? Promise.reject(new BudgetExceededError("attempt_budget")) : real.call(req, fn)) };
+    const id = await h.createGame();
+    await h.attachFilm(id);
+    const { errors } = await h.drain({ only: [QUEUES.ingest, QUEUES.analyze] });
+
+    const windows = await h.repos.listWindows(id);
+    const jobAttempts = QUEUE_POLICIES[QUEUES.analyze].retryLimit + 1;
+    expect(asked).toBeLessThanOrEqual(windows.length * jobAttempts);
+    expect(observer.calls).toHaveLength(0);
+    expect(errors).toHaveLength(jobAttempts);
+    expect(errors.every((e) => e instanceof UnknownPriceError)).toBe(true);
+    const g = (await h.repos.getGameById(id))!;
+    expect(g).toMatchObject({ status: "failed", failedStage: "analyze", error: AI_MISCONFIGURED_MESSAGE });
+    expect(g.error).not.toContain("AI_PRICES_JSON");
+    expect(windows.map((w) => w.status)).toEqual(windows.map(() => "pending"));
+    expect(await h.repos.listAiCalls(id)).toEqual([]);
+    expect(h.mailer.sent.some((m) => m.subject.includes(id))).toBe(true);
+  });
+
+  it("RB-070 a gemini worker refuses to start while a configured model has no price, naming AI_PRICES_JSON and the model", () => {
+    const priced = { inPerMTok: 1, outPerMTok: 1 };
+    const env = (prices: Record<string, unknown>) =>
+      testEnv({ AI_PROVIDER: "gemini", GEMINI_API_KEY: "fake-gemini-key", GEMINI_VIDEO_MODEL: "video-m", GEMINI_TEXT_MODEL: "text-m", GEMINI_TTS_MODEL: "tts-m", AI_PRICES_JSON: JSON.stringify(prices) });
+    const missingTts = env({ "video-m": priced, "text-m": priced });
+    for (const role of ["worker", "dev"] as const) {
+      expect(() => loadConfig(missingTts, role)).toThrow(ConfigError);
+      try {
+        loadConfig(missingTts, role);
+      } catch (e) {
+        expect((e as ConfigError).variables).toEqual(["AI_PRICES_JSON"]);
+        expect((e as Error).message).toContain("tts-m");
+      }
+    }
+    expect(() => loadConfig(env({ "video-m": priced, "text-m": priced, "tts-m": priced }), "worker")).not.toThrow();
   });
 
   it("RB-070 when the day's total reaches MAX_DAILY_AI_USD new games stay queued with a plain pause message", async () => {

@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type pg from "pg";
 import type { PgBoss } from "pg-boss";
+import { createClaudeWriter } from "./ai/claude/index.ts";
 import { createFakeAi } from "./ai/fake/index.ts";
 import { createGeminiAi } from "./ai/gemini/index.ts";
 import { createGuard, type Guard } from "./ai/guard.ts";
@@ -55,7 +56,11 @@ export function createInfra(config: Config): Infra {
 export function createAi(config: Config): AiPorts {
   if (config.ai.provider === "fake") return createFakeAi();
   if (!config.ai.apiKey) throw new Error("GEMINI_API_KEY is not set");
-  return createGeminiAi({ apiKey: config.ai.apiKey, videoModel: config.ai.videoModel, textModel: config.ai.textModel, ttsModel: config.ai.ttsModel });
+  const gemini = createGeminiAi({ apiKey: config.ai.apiKey, videoModel: config.ai.videoModel, textModel: config.ai.textModel, ttsModel: config.ai.ttsModel });
+  if (config.ai.scriptProvider === "gemini") return gemini;
+  // SCRIPT_PROVIDER=claude: Claude writes the booth script; Gemini still watches the film and voices the lines.
+  if (!config.ai.claude) throw new Error("ANTHROPIC_API_KEY is not set");
+  return { ...gemini, writer: createClaudeWriter(config.ai.claude) };
 }
 
 export function createMediaPort(config: Config, repos: Repos, storage: StoragePort, workDir: string): MediaPort {

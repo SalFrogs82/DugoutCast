@@ -5,6 +5,7 @@
 import { BudgetExceededError } from "../../ai/guard.ts";
 import { buildObserveRequest } from "../../ai/prompts/observe.v1.ts";
 import { DailyQuotaError, publicMessage } from "../../ai/retry.ts";
+import { UnknownPriceError } from "../../domain/cost.ts";
 import { observationSchema, parseModelOutput, type Observation, type ObservedEvent } from "../../ai/schemas.ts";
 import type { AnalysisWindow, ReviewItem, ScorebugReading } from "../../domain/types.ts";
 import { toAbsolute } from "../../domain/windows.ts";
@@ -85,7 +86,8 @@ export function replaceReviewItems(existing: readonly ReviewItem[], stage: Revie
   return [...existing.filter((i) => i.stage !== stage || i.reason === COST_CEILING_REASON), ...items];
 }
 
-type WindowResult = "done" | "failed" | "superseded" | BudgetExceededError | DailyQuotaError;
+// UnknownPriceError is a configuration error: no attempt was counted, so retrying it here would loop forever.
+type WindowResult = "done" | "failed" | "superseded" | BudgetExceededError | DailyQuotaError | UnknownPriceError;
 
 async function analyzeWindow(ctx: StageContext, game: GameRecord, w: AnalysisWindow): Promise<WindowResult> {
   const { repos } = ctx;
@@ -164,7 +166,7 @@ async function analyzeWindow(ctx: StageContext, game: GameRecord, w: AnalysisWin
           await repos.updateWindow(game.id, w.idx, { status: "pending" });
           return e;
         }
-        if (e instanceof DailyQuotaError) {
+        if (e instanceof DailyQuotaError || e instanceof UnknownPriceError) {
           await repos.updateWindow(game.id, w.idx, { status: "pending" });
           return e;
         }
@@ -188,11 +190,13 @@ export async function runAnalyze(ctx: StageContext, data: GameJobData): Promise<
   await progress(repos, game.id, "analyze", done, windows.length, "Watching the film");
 
   let stop = null as BudgetExceededError | DailyQuotaError | null;
+  let misconfigured = null as UnknownPriceError | null;
   let superseded = false;
   await boundedPool(todo, ctx.config.analysis.pool, async (w) => {
-    if (stop || superseded) return;
+    if (stop || misconfigured || superseded) return;
     const r = await analyzeWindow(ctx, game, w);
     if (r === "superseded") superseded = true;
+    else if (r instanceof UnknownPriceError) misconfigured ??= r;
     else if (r instanceof BudgetExceededError || r instanceof DailyQuotaError) stop ??= r;
     else if (r === "done") {
       done++;
@@ -200,6 +204,8 @@ export async function runAnalyze(ctx: StageContext, data: GameJobData): Promise<
     }
   });
   if (superseded) return;
+  // Fails the job; pg-boss retries it, and the final attempt fails the game and alerts the admins (jobs/worker.ts).
+  if (misconfigured) throw misconfigured;
 
   const fresh = await loadGameFor(repos, game.id, ["analyzing"]);
   if (!fresh) return;

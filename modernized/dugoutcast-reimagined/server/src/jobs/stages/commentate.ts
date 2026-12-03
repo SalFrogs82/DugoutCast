@@ -23,7 +23,7 @@ import { LINE_PAD_SEC, MIN_COLOR_GAP_SEC, scheduleHalfInning } from "../../domai
 import { fillSlots } from "../../domain/script/slots.ts";
 import { buildAllowList, checkCoverage, isCallable, validateTemplate } from "../../domain/script/validate.ts";
 import { BASE_WORDS_PER_SEC, styleById, type AnnouncerStyle } from "../../domain/styles.ts";
-import type { Play, ReviewItem, Speaker } from "../../domain/types.ts";
+import type { GameSetup, Play, ReviewItem, Speaker } from "../../domain/types.ts";
 import type { CommentaryLineInput, GameRecord } from "../../db/ports.ts";
 import { decodeTtsAudio, fitLine, MAX_SPEED_UP, UnsupportedAudioError } from "../../media/audio.ts";
 import { TRACK_SAMPLE_RATE } from "../../media/track.ts";
@@ -78,18 +78,33 @@ interface Draft {
   durationSec: number;
 }
 
-interface HalfInputs {
-  ctx: StageContext;
-  game: GameRecord;
-  half: HalfInning;
+/** Everything needed to ask for and check one half-inning's script; shared with scripts/compare-writers.ts. */
+export interface HalfPlan {
+  setup: GameSetup;
   style: AnnouncerStyle;
+  half: HalfInning;
   allPlays: readonly Play[];
   halves: readonly HalfInning[];
   callable: readonly Play[];
   budgets: readonly PlayBudget[];
   nextPlaySec: ReadonlyMap<string, number>;
   allow: ReadonlySet<string>;
+}
+
+interface HalfInputs extends HalfPlan {
+  ctx: StageContext;
+  game: GameRecord;
   workDir: string;
+}
+
+/** A script line that passed every check, with its slots filled. */
+export interface CheckedLine {
+  play: Play;
+  speaker: Speaker;
+  template: string;
+  text: string;
+  energy: number;
+  maxWords: number;
 }
 
 type HalfOutcome = { kind: "done" } | { kind: "failed"; error: string } | { kind: "superseded" };
@@ -119,63 +134,79 @@ function leadoffPlays(callable: readonly Play[]): Set<string> {
   return out;
 }
 
-function scriptRequest(inp: HalfInputs, rewrite?: Parameters<typeof buildScriptRequest>[0]["rewrite"]): ScriptRequest {
+/** The game's half-innings with their callable plays, word budgets and allow-list, in order. */
+export function planHalfInnings(setup: GameSetup, plays: readonly Play[], filmEndSec: number): HalfPlan[] {
+  const halves = groupHalfInnings(plays);
+  const style = styleById(setup.announcerStyle);
+  const nextPlaySec = nextPlayTimes(plays.filter(isCallable), filmEndSec);
+  const allow = buildAllowList(setup);
+  const byId = new Map(plays.map((p) => [p.id, p]));
+  return halves.map((half) => {
+    const callable = half.playIds.map((id) => byId.get(id)!).filter(isCallable);
+    return { setup, style, half, allPlays: plays, halves, callable, budgets: playBudgets(callable, nextPlaySec, style.tempo), nextPlaySec, allow };
+  });
+}
+
+export function scriptRequestFor(plan: HalfPlan, rewrite?: Parameters<typeof buildScriptRequest>[0]["rewrite"]): ScriptRequest {
   return buildScriptRequest({
-    setup: inp.game.setup,
-    style: inp.style,
-    half: inp.half,
-    plays: inp.callable,
-    budgets: inp.budgets,
-    gameSoFar: gameSoFar(inp.halves, inp.allPlays, inp.game.setup, inp.half.key),
+    setup: plan.setup,
+    style: plan.style,
+    half: plan.half,
+    plays: plan.callable,
+    budgets: plan.budgets,
+    gameSoFar: gameSoFar(plan.halves, plan.allPlays, plan.setup, plan.half.key),
     rewrite,
   });
 }
 
-/** Checks one model script against the half-inning and fills its slots; returns drafts, or what was wrong. */
-function draftsFromScript(inp: HalfInputs, lines: readonly { speaker: Speaker; play_id: string | null; text: string; energy: number }[]): Draft[] | string {
-  const byId = new Map(inp.callable.map((p) => [p.id, p]));
-  const budgetById = new Map(inp.budgets.map((b) => [b.playId, b]));
-  const leadoff = leadoffPlays(inp.callable);
+/** Checks one model script against the half-inning and fills its slots; returns the lines, or what was wrong. */
+export function checkScript(plan: HalfPlan, lines: readonly { speaker: Speaker; play_id: string | null; text: string; energy: number }[]): CheckedLine[] | string {
+  const byId = new Map(plan.callable.map((p) => [p.id, p]));
+  const budgetById = new Map(plan.budgets.map((b) => [b.playId, b]));
+  const leadoff = leadoffPlays(plan.callable);
   const kept = lines.filter((l) => l.play_id !== null && byId.has(l.play_id));
   const coverage = checkCoverage([...byId.keys()], kept.map((l) => ({ speaker: l.speaker, playId: l.play_id })));
   if (coverage.length) return `script did not call every play once (${coverage.map((i) => i.kind).join(", ")})`;
 
-  const drafts: Draft[] = [];
+  const checked: CheckedLine[] = [];
   const colorDone = new Set<string>();
   for (const l of kept) {
     const play = byId.get(l.play_id!)!;
     const budget = budgetById.get(play.id)!;
     if (l.speaker === "color" && (budget.colorMaxWords === 0 || colorDone.has(play.id))) continue;
-    const issues = validateTemplate(l.text, inp.allow);
+    const issues = validateTemplate(l.text, plan.allow);
     if (issues.length) return `line rejected by the backstop (${issues.map((i) => i.kind).join(", ")})`;
-    const filled = fillSlots(l.text, { setup: inp.game.setup, play, leadoff: leadoff.has(play.id) });
+    const filled = fillSlots(l.text, { setup: plan.setup, play, leadoff: leadoff.has(play.id) });
     if (filled.unknownSlots.length) return "line has slots that could not be filled";
     if (l.speaker === "color") colorDone.add(play.id);
-    const key = `${l.speaker === "play_by_play" ? "p" : "c"}:${play.id}`;
-    drafts.push({
+    checked.push({ play, speaker: l.speaker, template: l.text, text: filled.text, energy: l.energy, maxWords: l.speaker === "play_by_play" ? budget.maxWords : budget.colorMaxWords });
+  }
+  return checked;
+}
+
+function draftsFromScript(inp: HalfInputs, lines: Parameters<typeof checkScript>[1]): Draft[] | string {
+  const checked = checkScript(inp, lines);
+  if (typeof checked === "string") return checked;
+  return checked.map((c) => {
+    const key = `${c.speaker === "play_by_play" ? "p" : "c"}:${c.play.id}`;
+    return {
+      ...c,
       key,
       unitKey: `line:draft:${inp.half.key}:${key}`,
-      play,
-      nextPlaySec: inp.nextPlaySec.get(play.id) ?? play.tEndSec,
-      speaker: l.speaker,
-      template: l.text,
-      text: filled.text,
-      energy: l.energy,
-      maxWords: l.speaker === "play_by_play" ? budget.maxWords : budget.colorMaxWords,
+      nextPlaySec: inp.nextPlaySec.get(c.play.id) ?? c.play.tEndSec,
       rewritten: false,
       calls: 0,
       voiceCalls: 0,
       wav: null,
       durationSec: 0,
-    });
-  }
-  return drafts;
+    };
+  });
 }
 
 /** The half-inning's script, regenerated within its attempt budget until it passes every check (RB-040, RB-045). */
 async function writeScript(inp: HalfInputs): Promise<{ drafts: Draft[]; model: string } | HalfOutcome> {
   const { ctx, game, half } = inp;
-  const request = scriptRequest(inp);
+  const request = scriptRequestFor(inp);
   let lastError: string | null = null;
   for (;;) {
     if (!(await stillIn(ctx.repos, game.id, ["commentating"]))) return { kind: "superseded" };
@@ -209,7 +240,7 @@ async function rewriteLine(inp: HalfInputs, d: Draft, limit: number): Promise<vo
   if (!d.rewritten) {
     d.rewritten = true;
     d.calls++;
-    const request = scriptRequest(inp, { playId: d.play.id, speaker: d.speaker, previous: d.template, maxWords: limit });
+    const request = scriptRequestFor(inp, { playId: d.play.id, speaker: d.speaker, previous: d.template, maxWords: limit });
     try {
       const call = await ctx.guard.call(
         { gameId: game.id, stage: "commentate", unit: { kind: "line", key: d.unitKey }, model: ctx.ai.writer.model, promptVersion: request.promptVersion, signal: ctx.signal },
@@ -374,14 +405,11 @@ export async function runCommentate(ctx: StageContext, data: GameJobData): Promi
   if (game.pausedUntil && game.pausedUntil.getTime() > ctx.now().getTime()) return;
 
   const plays = await repos.listPlays(game.id);
-  const halves = groupHalfInnings(plays);
-  const style = styleById(game.setup.announcerStyle);
-  const callableAll = plays.filter(isCallable);
   const filmEnd = game.durationSec ?? Math.max(0, ...plays.map((p) => p.tEndSec));
-  const nextPlaySec = nextPlayTimes(callableAll, filmEnd);
-  const allow = buildAllowList(game.setup);
+  const plans = planHalfInnings(game.setup, plays, filmEnd);
+  const halves = plans.map((p) => p.half);
   const records = await Promise.all(halves.map((h) => repos.getHalfInning(game.id, h.key)));
-  const todo = halves.filter((_, i) => records[i]?.status !== "done");
+  const todo = plans.filter((_, i) => records[i]?.status !== "done");
   let done = halves.length - todo.length;
   await progress(repos, game.id, "commentate", done, halves.length, "Writing the commentary");
 
@@ -391,10 +419,10 @@ export async function runCommentate(ctx: StageContext, data: GameJobData): Promi
   let stop: BudgetExceededError | DailyQuotaError | null = null;
   let superseded = false;
   try {
-    await boundedPool(todo, ctx.config.commentatePool, async (half) => {
+    await boundedPool(todo, ctx.config.commentatePool, async (plan) => {
       if (stop || superseded) return;
-      const callable = half.playIds.map((id) => plays.find((p) => p.id === id)!).filter(isCallable);
-      const inp: HalfInputs = { ctx, game, half, style, allPlays: plays, halves, callable, budgets: playBudgets(callable, nextPlaySec, style.tempo), nextPlaySec, allow, workDir };
+      const half = plan.half;
+      const inp: HalfInputs = { ...plan, ctx, game, workDir };
       let outcome: HalfOutcome;
       try {
         outcome = await commentateHalf(inp);

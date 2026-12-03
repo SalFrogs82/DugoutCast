@@ -58,15 +58,19 @@ npm run dev:server    # api + worker in one process (AI_PROVIDER=fake works with
 npm run dev:web       # Vite dev server, proxies /api
 ```
 
-`npm run test:live -w server` is opt-in and calls the real Gemini API (needs a paid-tier key).
+`RUN_LIVE_TESTS=1 npm run test:live -w server` is opt-in and calls the real APIs: Gemini (needs a paid-tier
+`GEMINI_API_KEY`) and the Claude script writer (needs `ANTHROPIC_API_KEY`); each part skips without its key.
+From `server/`, `node --env-file=.env scripts/compare-writers.ts <gameId>` compares the Gemini and Claude scripts on
+one scored game (see `server/RUNBOOK.md`, "Choose the script writer").
 `node server/scripts/feasibility.ts` is the Phase 0 harness (see the architecture's feasibility gate).
 
 **Test conventions:** every acceptance test title starts with its rule id. A rule not yet implemented is a real test
 wrapped in `it.fails("RB-0xx …")` (it runs and is reported as an expected failure); flipping it to `it` is the
 definition of done. Never `it.skip` a rule. AI is always a fake in tests; FFmpeg tests generate tiny `lavfi` fixtures.
 
-**Status (2026-12-03, after the server stages):** 196 tests executed (server 90, web 92, db 14): 174 pass, 22
-expected failures covering 11 pending rules; all 71 spec rules have a test. The whole server pipeline runs end to end
+**Status (2026-12-03, after the server stages and the script-writer setting):** 212 tests executed (server 106, web
+92, db 14): 190 pass, 22 expected failures covering 11 pending rules; all 71 spec rules have a test. The live suite
+(2 tests) skips without `RUN_LIVE_TESTS=1` and the keys. The whole server pipeline runs end to end
 (`ingest → playback ∥ analyze → score → commentate → assemble → render`), on fakes in the acceptance suite and once on
 real FFmpeg with a generated film (E-voice-render, "end to end on real FFmpeg"). `npm run gate:p0 -w server` passes.
 Pending:
@@ -87,17 +91,31 @@ Server design notes worth knowing before changing the stages:
 - `render` ducks the field audio from a gain schedule passed to FFmpeg's volume filter through an `asendcmd` commands
   file (works on FFmpeg 6 and 9, no argument-length limit); `MediaPort` now also carries `speedUp`, `encodeTrack` and
   `renderBroadcast`, so pipeline tests run without FFmpeg (`test/support/media.ts`).
+- **Script writer is a setting** (`SCRIPT_PROVIDER`, owner decision 2026-12-03): Gemini (default) or Claude
+  (`src/ai/claude/index.ts`, same `ScriptWriter` port and unchanged `script.v1` request; structured output, adaptive
+  thinking, a refusal fallback model; SDK retries off so the guard owns them). `createAi` in `src/wiring.ts` swaps only
+  the writer; Gemini still watches the film and voices the lines. The stage's planning and checks are exported
+  (`planHalfInnings`, `scriptRequestFor`, `checkScript`) so `src/jobs/compare-writers.ts` judges both writers exactly
+  as the stage would.
+- **Every configured model needs a price:** `loadConfig` refuses to start a worker while the video, writer (and Claude
+  fallback) or TTS model has no entry in `AI_PRICES_JSON`. If one goes missing anyway, `analyze` stops at once and
+  fails the game with `AI_MISCONFIGURED_MESSAGE` and an alert, instead of retrying forever.
+- **Custom announcer voices are designed, not built:** an ElevenLabs adapter behind the `Voice` port, selected by
+  `VOICE_PROVIDER`, with voice IDs in config, 24 kHz mono PCM so the audio path is unchanged, and per-character
+  pricing. See the architecture's "Script and voice providers" section.
 
 ## Configuration (names only)
 
 Values come only from the environment; `server/.env.example` and `web/.env.example` list every name with fake values.
 In production they are Railway service variables; the R2 keys come from the Cloudflare dashboard, the Gemini key from a
-paid-tier Google AI project, the SMTP URL from Resend.
+paid-tier Google AI project, the Claude key (only needed when `SCRIPT_PROVIDER=claude` or for the writer comparison)
+from the Claude Console, the SMTP URL from Resend.
 
 `NODE_ENV`, `PORT`, `APP_URL`, `AUTH_SECRET`, `INVITE_EMAILS`, `ADMIN_EMAILS`, `DATABASE_URL`, `TEST_DATABASE_URL`,
 `STORAGE_DRIVER`, `DATA_DIR`, `STORAGE_ENDPOINT`, `STORAGE_BUCKET`, `STORAGE_ACCESS_KEY_ID`,
 `STORAGE_SECRET_ACCESS_KEY`, `AI_PROVIDER`, `GEMINI_API_KEY`, `GEMINI_VIDEO_MODEL`, `GEMINI_TEXT_MODEL`,
-`GEMINI_TTS_MODEL`, `AI_PRICES_JSON`, `MAX_GAME_AI_USD`, `MAX_DAILY_AI_USD`, `SMTP_URL`, `MAIL_FROM`,
+`GEMINI_TTS_MODEL`, `SCRIPT_PROVIDER`, `ANTHROPIC_API_KEY`, `CLAUDE_SCRIPT_MODEL`, `CLAUDE_FALLBACK_MODEL`,
+`CLAUDE_EFFORT`, `AI_PRICES_JSON`, `MAX_GAME_AI_USD`, `MAX_DAILY_AI_USD`, `SMTP_URL`, `MAIL_FROM`,
 `RETENTION_DAYS`, `STUCK_AFTER_MIN`; web (development only): `API_PROXY_TARGET`. Docker build args: `FFMPEG_URL`, `FFMPEG_SHA256` (the pinned FFmpeg 9.0.2 static
 build; the build fails without them).
 
@@ -132,10 +150,16 @@ build; the build fails without them).
 3. **Pin FFmpeg 9.0.2**: choose the static build, record its URL and sha256 in the Dockerfile build args, and run the
    media tests in CI on that binary (this sandbox had 6.1.1).
 4. **Phase 0 feasibility gate** on three real, hand-labelled films before launch.
-5. **Bug to fix in `analyze`:** a model with no entry in `AI_PRICES_JSON` makes the guard throw `UnknownPriceError`
-   before it counts the attempt, and `analyzeWindow` treats that as a retryable error, so the window loops forever.
-   `commentate` already rethrows it; `analyze` should too (and config could refuse to start without a price for each
-   configured model).
-6. Known limits: the RB-067 rate limiter is per api process (fine for one replica); cost ceilings are checked before
-   each call, so a pool can overshoot by up to pool − 1 calls; `@pg-boss/dashboard` at `/admin/jobs` is not wired yet.
-7. Then run `/code-modernization:modernize-harden dugoutcast`.
+5. **Choose the script writer:**
+   - Verify the Claude writer live with a valid Console key (`RUN_LIVE_TESTS=1 npm run test:live -w server`). It has
+     been tested only against a fake client; the one live attempt was rejected for an invalid key.
+   - Then run `scripts/compare-writers.ts` on a scored real game and set `SCRIPT_PROVIDER`.
+6. **Custom voices**, when the announcers' recordings and consent exist: the ElevenLabs adapter in the architecture's
+   "Script and voice providers" section.
+7. Known limits:
+   - The RB-067 rate limiter is per api process (fine for one replica).
+   - Cost ceilings are checked before each call, so a pool can overshoot by up to pool − 1 calls.
+   - `@pg-boss/dashboard` at `/admin/jobs` is not wired yet.
+   - The name backstop flags an uncommon word at the start of a sentence ("Bouncer to short") as an unknown name and
+     costs a regeneration (deliberate).
+8. Then run `/code-modernization:modernize-harden dugoutcast`.

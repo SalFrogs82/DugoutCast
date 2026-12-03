@@ -2,6 +2,7 @@
 // respected, no retry on 400/401/403/404, a per-call timeout on every attempt. A daily-quota 429 is not retried:
 // it pauses the game instead (critique M2). Users only ever see publicMessage(), never the provider's text.
 
+import { UnknownPriceError } from "../domain/cost.ts";
 import { ModelHttpError } from "./ports.ts";
 
 export interface RetryOptions {
@@ -127,7 +128,11 @@ export async function withRetry<T>(fn: (signal: AbortSignal) => Promise<T>, opti
 }
 
 /** The only error text a user ever sees for a failed AI step (never the raw provider message). */
+/** Shown to the owner when the AI setup itself is wrong (e.g. a model with no price); the admins get the alert. */
+export const AI_MISCONFIGURED_MESSAGE = "The AI service is not set up correctly. The team has been told; try again later.";
+
 export function publicMessage(error: unknown): string {
+  if (error instanceof UnknownPriceError) return AI_MISCONFIGURED_MESSAGE;
   if (error instanceof DailyQuotaError) return "The AI service's daily limit was reached; processing resumes tomorrow.";
   if (error instanceof CallTimeoutError) return "The AI service took too long to answer.";
   if (error instanceof ModelHttpError) {
