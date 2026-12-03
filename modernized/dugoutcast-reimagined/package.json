@@ -1,0 +1,23 @@
+{
+  "name": "dugoutcast",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "DugoutCast: upload a softball game film, get it back with a two-person broadcast booth.",
+  "workspaces": [
+    "server",
+    "web"
+  ],
+  "engines": {
+    "node": ">=26.14.0"
+  },
+  "scripts": {
+    "test": "npm test --workspaces",
+    "test:db": "npm run test:db -w server",
+    "typecheck": "npm run typecheck --workspaces",
+    "gate:p0": "npm run gate:p0 --workspaces",
+    "build": "npm run build -w web",
+    "dev:server": "npm run dev -w server",
+    "dev:web": "npm run dev -w web"
+  }
+}
