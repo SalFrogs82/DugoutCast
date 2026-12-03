@@ -6,13 +6,12 @@ import { BudgetExceededError } from "../../ai/guard.ts";
 import { buildObserveRequest } from "../../ai/prompts/observe.v1.ts";
 import { DailyQuotaError, publicMessage } from "../../ai/retry.ts";
 import { observationSchema, parseModelOutput, type Observation, type ObservedEvent } from "../../ai/schemas.ts";
-import { nextUtcMidnight } from "../../domain/cost.ts";
 import type { AnalysisWindow, ReviewItem, ScorebugReading } from "../../domain/types.ts";
 import { toAbsolute } from "../../domain/windows.ts";
 import type { GameRecord } from "../../db/ports.ts";
 import type { StageContext } from "../context.ts";
 import { loadGameFor, stillIn } from "../guard.ts";
-import { advance, failGame } from "../pipeline.ts";
+import { advance, failGame, pauseUntilTomorrow } from "../pipeline.ts";
 import { boundedPool, progress } from "../progress.ts";
 import { QUEUES, type GameJobData } from "../queue.ts";
 
@@ -216,11 +215,7 @@ export async function runAnalyze(ctx: StageContext, data: GameJobData): Promise<
   }
   if (stop) {
     // Daily ceiling or the provider's daily quota: pause until tomorrow, then resume where it stopped.
-    const until = nextUtcMidnight(ctx.now());
-    await ctx.tx(async ({ repos: r, queueDb }) => {
-      await r.patchGame(game.id, { pausedUntil: until, error: "Processing is paused until tomorrow: today's AI limit has been reached." });
-      await ctx.queue.send(QUEUES.analyze, { gameId: game.id }, { db: queueDb, startAfter: until });
-    });
+    await pauseUntilTomorrow(ctx, game.id, QUEUES.analyze);
     return;
   }
 

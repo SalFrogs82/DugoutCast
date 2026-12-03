@@ -1,6 +1,8 @@
 // TTS audio handling: decode what the model returned into a valid WAV whose measured duration equals
 // samples / rate (RB-051), and decide how an overrunning line is fitted into its slot (RB-052).
 
+import { run } from "./ffmpeg.ts";
+
 export class UnsupportedAudioError extends Error {
   constructor(mimeType: string) {
     super(`Unsupported audio format from the TTS model: ${mimeType || "(none)"}`);
@@ -148,4 +150,14 @@ export function fitLine(input: { durationSec: number; slotSec: number; speaker: 
 /** FFmpeg filter for a speed-up without pitch change. */
 export function atempoFilter(tempo: number): string {
   return `atempo=${tempo.toFixed(3)}`;
+}
+
+/** Speeds a line up without changing its pitch (RB-052); the output keeps the input's sample rate and stays mono s16. */
+export async function speedUpWav(input: string, output: string, tempo: number, opts: { ffmpegPath?: string; signal?: AbortSignal | undefined } = {}): Promise<void> {
+  if (!(tempo > 1 && tempo <= MAX_SPEED_UP + 1e-9)) throw new RangeError(`speed-up tempo out of range: ${tempo}`);
+  await run(
+    opts.ffmpegPath ?? "ffmpeg",
+    ["-hide_banner", "-nostdin", "-y", "-i", input, "-filter:a", atempoFilter(tempo), "-ac", "1", "-c:a", "pcm_s16le", "-f", "wav", "-bitexact", output],
+    { timeoutMs: 120_000, signal: opts.signal },
+  );
 }

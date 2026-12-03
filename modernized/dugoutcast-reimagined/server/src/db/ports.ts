@@ -167,7 +167,18 @@ export interface TxScope {
 
 export type TxRunner = <T>(fn: (tx: TxScope) => Promise<T>) => Promise<T>;
 
-/** Parses the guard's unit keys: "window:6", "half:4-top", "line:<uuid>". */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * A line unit names a saved line by its uuid. A line still being written (the commentate stage voices and fits lines
+ * before it saves them) uses a draft key such as "line:draft:4-top:p3:play_by_play": nothing is stored for it, so
+ * the stage enforces that line's budget itself and records the calls in the line's `attempts` column when it saves.
+ */
+export function isSavedLineId(id: string): boolean {
+  return UUID_RE.test(id);
+}
+
+/** Parses the guard's unit keys: "window:6", "half:4-top", "line:<uuid>" (or a draft line key, see isSavedLineId). */
 export function parseUnitKey(key: string): { kind: "window"; idx: number } | { kind: "half"; halfKey: string } | { kind: "line"; id: string } {
   const [prefix, ...rest] = key.split(":");
   const value = rest.join(":");

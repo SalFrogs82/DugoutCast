@@ -221,7 +221,7 @@ describe("F. Pipeline, errors and privacy", () => {
     expect((await h.repos.listMedia(id)).filter((m) => m.kind === "line_audio")).toHaveLength(1);
   });
 
-  it.fails("RB-063 the commentate and assemble jobs run twice leave one set of lines and one track", async () => {
+  it("RB-063 the commentate and assemble jobs run twice leave one set of lines and one track", async () => {
     h = await createHarness({ env: SMALL_WINDOWS, media: fakeMedia(35) });
     const id = await h.createGame();
     await h.attachFilm(id);
@@ -455,6 +455,21 @@ describe("F. Pipeline, errors and privacy", () => {
     expect(g).toMatchObject({ status: "failed", failedStage: "analyze", error: STUCK_MESSAGE });
     for (const id of [running, paused, recent]) expect((await h.repos.getGameById(id))!.status).toBe("analyzing");
     expect((await h.request("POST", `/api/games/${stuck}/retry`, { body: {} })).statusCode).toBe(202);
+  });
+
+  it("RB-071 assemble finding no playback copy yet looks again later instead of stalling, and the game finishes once the copy exists", async () => {
+    h = await createHarness({ env: SMALL_WINDOWS, media: fakeMedia(35) });
+    const id = await h.createGame();
+    await h.attachFilm(id);
+    const stages = [QUEUES.ingest, QUEUES.analyze, QUEUES.score, QUEUES.commentate, QUEUES.assemble];
+    await h.drain({ only: stages, respectStartAfter: true });
+    expect((await h.repos.getGameById(id))!.status).toBe("assembling");
+    const waiting = h.queue.pending().filter((j) => j.name === QUEUES.assemble);
+    expect(waiting).toHaveLength(1);
+    expect(waiting[0]!.startAfter!.getTime()).toBeGreaterThan(Date.now());
+    await h.drain();
+    expect(["ready", "needs_review"]).toContain((await h.repos.getGameById(id))!.status);
+    expect(await h.repos.getMedia(id, "commentary_track")).not.toBeNull();
   });
 
   it("RB-072 with RETENTION_DAYS = 90 a game created 91 days ago is deleted like RB-065 and one created 89 days ago is kept", async () => {

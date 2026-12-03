@@ -101,7 +101,7 @@ export function buildScriptRequest(input: {
 
   const task = input.rewrite
     ? [
-        "Rewrite the single line given in rewrite.previous so it is shorter: at most rewrite.max_words words,",
+        "Rewrite the single line given in rewrite.previous so it is shorter: at most rewrite.maxWords words,",
         "same speaker, same play, same slots rules. Return exactly one line.",
       ].join(" ")
     : [

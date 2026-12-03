@@ -181,8 +181,7 @@ describe("B. Analysis windows and play detection", () => {
     expect(analysisOutcome(fourFailed)).toEqual({ kind: "failed", reason: TOO_MANY_FAILED_MESSAGE });
   });
 
-  it.fails("RB-017 with 1 of 15 windows failed the game completes as needs_review, lists the range and has commentary for the rest", async () => {
-    // Pending: needs the commentate and assemble stages (src/jobs/stages/commentate.ts, assemble.ts).
+  it("RB-017 with 1 of 15 windows failed the game completes as needs_review, lists the range and has commentary for the rest", async () => {
     const observer = createFakeObserver({
       output: (input) => (input.request.clip.windowIdx === 6 ? { broken: true } : defaultObservation(input.request.clip.durationSec)),
     });

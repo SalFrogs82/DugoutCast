@@ -17,9 +17,12 @@ import { createPgSlots } from "./db/slots.ts";
 import type { MediaPort, StageContext } from "./jobs/context.ts";
 import { createBoss, createPgBossQueue, type QueuePort } from "./jobs/queue.ts";
 import type { Logger } from "./logger.ts";
+import { speedUpWav } from "./media/audio.ts";
 import { cutWindowClip } from "./media/clip.ts";
 import { makePlaybackCopy, makePoster } from "./media/playback.ts";
 import { probe } from "./media/probe.ts";
+import { renderBroadcast } from "./media/render.ts";
+import { encodeTrack } from "./media/track.ts";
 import { createLocalStorage, deriveSigningKey } from "./storage/local.ts";
 import type { StoragePort } from "./storage/port.ts";
 import { createS3Storage } from "./storage/s3.ts";
@@ -82,6 +85,9 @@ export function createMediaPort(config: Config, repos: Repos, storage: StoragePo
       }
       return { path: out, mimeType: "video/mp4", cleanup: () => rm(dir, { recursive: true, force: true }) };
     },
+    speedUp: (input, output, tempo, signal) => speedUpWav(input, output, tempo, { ffmpegPath: config.ffmpegPath, signal }),
+    encodeTrack: (wavPath, outPath, signal) => encodeTrack(wavPath, outPath, { ffmpegPath: config.ffmpegPath, ...(signal ? { signal } : {}) }),
+    renderBroadcast: (input) => renderBroadcast({ ffmpegPath: config.ffmpegPath, ...input }),
   };
 }
 

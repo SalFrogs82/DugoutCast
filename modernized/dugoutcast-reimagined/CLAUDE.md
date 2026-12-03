@@ -65,12 +65,28 @@ npm run dev:web       # Vite dev server, proxies /api
 wrapped in `it.fails("RB-0xx …")` (it runs and is reported as an expected failure); flipping it to `it` is the
 definition of done. Never `it.skip` a rule. AI is always a fake in tests; FFmpeg tests generate tiny `lavfi` fixtures.
 
-**Status at handoff (2026-12-03):** 189 tests executed, 146 pass, 30 expected failures covering 19 pending rules; all
-71 spec rules have a test. Pending:
-- server P0: RB-017, RB-040, RB-041, RB-045, RB-046, RB-047, RB-054, RB-063 (the `commentate`, `assemble` and `render`
-  stages are stubs; their pure pieces are built and tested). Server P1: RB-048, RB-049, RB-068 (endpoints answer 501).
+**Status (2026-12-03, after the server stages):** 196 tests executed (server 90, web 92, db 14): 174 pass, 22
+expected failures covering 11 pending rules; all 71 spec rules have a test. The whole server pipeline runs end to end
+(`ingest → playback ∥ analyze → score → commentate → assemble → render`), on fakes in the acceptance suite and once on
+real FFmpeg with a generated film (E-voice-render, "end to end on real FFmpeg"). `npm run gate:p0 -w server` passes.
+Pending:
+- server P1: RB-048, RB-049 (regenerate one line / restyle; endpoints answer 501), RB-068 (owner corrections).
 - web P0: RB-101, RB-102, RB-104, RB-105, RB-106, RB-107, RB-110, RB-113 (player sync, Web Audio mixer, URL refresh
-  and their wiring; prototype on iOS Safari first, as the architecture requires).
+  and their wiring; prototype on iOS Safari first, as the architecture requires). These keep the overall
+  `npm run gate:p0` red.
+
+Server design notes worth knowing before changing the stages:
+- `commentate` voices and fits lines before saving them (slot times depend on measured audio), so the guard sees them
+  under draft line keys (`line:draft:<half>:<p|c>:<playId>`); `db/ports.ts` `isSavedLineId` makes both repos count
+  nothing for those, and the stage itself holds each line to one rewrite and two voice calls, recording the calls in
+  the line's `attempts`. Saved lines (RB-048 later) use `line:<uuid>` and the stored counter.
+- A half-inning whose script still fails after 3 attempts gets no lines, status `failed` and a `commentate` review
+  item; the game still assembles (film plus the commentary that exists) and ends `needs_review` (RB-046).
+- `assemble` re-queues itself 30 s later while the playback copy is still being made (RB-071); the track loads every
+  line's samples into memory (about 100 MB for a long game; stream per chunk if that becomes a problem).
+- `render` ducks the field audio from a gain schedule passed to FFmpeg's volume filter through an `asendcmd` commands
+  file (works on FFmpeg 6 and 9, no argument-length limit); `MediaPort` now also carries `speedUp`, `encodeTrack` and
+  `renderBroadcast`, so pipeline tests run without FFmpeg (`test/support/media.ts`).
 
 ## Configuration (names only)
 
@@ -108,7 +124,7 @@ build; the build fails without them).
 
 ## Open items for the next session
 
-1. **Implement the pending rules**, server stages first (`commentate`, `assemble`, `render`), then the web player.
+1. **Implement the pending rules**: the web player P0 rules next, then the server P1 endpoints (RB-048, RB-049, RB-068).
 2. **Replace `web/src/api/types.ts` with types imported from `server/src/api/contract.ts`** now that the workspace is
    wired, and settle the three contract gaps the web scaffold found: the `GET /api/announcers` response shape (talent
    as a list or keyed by role); whether style sample calls are sent with slots filled; and one email carrying both the
@@ -116,6 +132,10 @@ build; the build fails without them).
 3. **Pin FFmpeg 9.0.2**: choose the static build, record its URL and sha256 in the Dockerfile build args, and run the
    media tests in CI on that binary (this sandbox had 6.1.1).
 4. **Phase 0 feasibility gate** on three real, hand-labelled films before launch.
-5. Known limits: the RB-067 rate limiter is per api process (fine for one replica); cost ceilings are checked before
+5. **Bug to fix in `analyze`:** a model with no entry in `AI_PRICES_JSON` makes the guard throw `UnknownPriceError`
+   before it counts the attempt, and `analyzeWindow` treats that as a retryable error, so the window loops forever.
+   `commentate` already rethrows it; `analyze` should too (and config could refuse to start without a price for each
+   configured model).
+6. Known limits: the RB-067 rate limiter is per api process (fine for one replica); cost ceilings are checked before
    each call, so a pool can overshoot by up to pool − 1 calls; `@pg-boss/dashboard` at `/admin/jobs` is not wired yet.
-6. Then run `/code-modernization:modernize-harden dugoutcast`.
+7. Then run `/code-modernization:modernize-harden dugoutcast`.

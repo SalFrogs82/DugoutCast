@@ -19,6 +19,7 @@ import {
   upload,
 } from "./schema.ts";
 import {
+  isSavedLineId,
   parseUnitKey,
   type DeletedGameInfo,
   type GameRecord,
@@ -486,6 +487,7 @@ export function createDrizzleRepos(db: Executor): Repos {
         const [r] = await db.select({ a: halfInning.attempts }).from(halfInning).where(and(eq(halfInning.gameId, gameId), eq(halfInning.halfKey, u.halfKey)));
         return r?.a ?? 0;
       }
+      if (!isSavedLineId(u.id)) return 0;
       const [r] = await db.select({ a: commentaryLine.attempts }).from(commentaryLine).where(eq(commentaryLine.id, u.id));
       return r?.a ?? 0;
     },
@@ -507,6 +509,7 @@ export function createDrizzleRepos(db: Executor): Repos {
           .returning({ a: halfInning.attempts });
         return r?.a ?? 0;
       }
+      if (!isSavedLineId(u.id)) return 0;
       const [r] = await db
         .update(commentaryLine)
         .set({ attempts: sql`${commentaryLine.attempts} + 1` })

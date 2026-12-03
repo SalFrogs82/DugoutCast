@@ -37,3 +37,11 @@ export async function ffprobeJson(path: string): Promise<{
   const { stdout } = await run("ffprobe", ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", path]);
   return JSON.parse(stdout.toString("utf8"));
 }
+
+/** Mean loudness (dBFS, FFmpeg volumedetect) of a file's audio between `fromSec` and `fromSec + durationSec`. */
+export async function meanVolumeDb(path: string, fromSec: number, durationSec: number): Promise<number> {
+  const { stderr } = await run("ffmpeg", ["-hide_banner", "-nostdin", "-ss", String(fromSec), "-t", String(durationSec), "-i", path, "-af", "volumedetect", "-f", "null", "-"]);
+  const m = /mean_volume:\s*(-?[\d.]+|-inf) dB/.exec(stderr);
+  if (!m) throw new Error("volumedetect printed no mean volume");
+  return m[1] === "-inf" ? -Infinity : Number(m[1]);
+}

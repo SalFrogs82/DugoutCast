@@ -2,17 +2,17 @@
 // (RB-010); then playback and analyze are enqueued with the move to `analyzing`, in one transaction. No transcode here
 // (critique H1): the playback copy runs in parallel with analysis.
 
-import { nextUtcMidnight, startOfUtcDay } from "../../domain/cost.ts";
+import { startOfUtcDay } from "../../domain/cost.ts";
 import { parseClock, planWindows } from "../../domain/windows.ts";
 import { filmLengthProblem, UnreadableMediaError } from "../../media/probe.ts";
 import type { StageContext } from "../context.ts";
 import { loadGameFor } from "../guard.ts";
-import { advance, failGame } from "../pipeline.ts";
+import { advance, failGame, pauseUntilTomorrow } from "../pipeline.ts";
 import { progress } from "../progress.ts";
 import { QUEUES, type GameJobData } from "../queue.ts";
 
 export const UNREADABLE_MESSAGE = "We couldn't read this video file";
-export const PAUSED_MESSAGE = "Processing is paused until tomorrow: today's AI spending limit has been reached.";
+export { PAUSED_MESSAGE } from "../pipeline.ts";
 
 export async function runIngest(ctx: StageContext, data: GameJobData): Promise<void> {
   const { repos } = ctx;
@@ -23,11 +23,7 @@ export async function runIngest(ctx: StageContext, data: GameJobData): Promise<v
     const now = ctx.now();
     const spentToday = await repos.costSinceUsd(startOfUtcDay(now));
     if (spentToday >= ctx.config.ai.maxDailyUsd) {
-      const until = nextUtcMidnight(now);
-      await ctx.tx(async ({ repos: r, queueDb }) => {
-        await r.patchGame(game.id, { pausedUntil: until, error: PAUSED_MESSAGE });
-        await ctx.queue.send(QUEUES.ingest, { gameId: game.id }, { db: queueDb, startAfter: until });
-      });
+      await pauseUntilTomorrow(ctx, game.id, QUEUES.ingest);
       return;
     }
     const ok = await advance(ctx, game.id, "queued", "ingesting", null, { pausedUntil: null, error: null, failedStage: null });

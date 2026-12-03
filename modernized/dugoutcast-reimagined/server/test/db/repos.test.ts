@@ -179,4 +179,14 @@ describe("ledger and attempt budgets (RB-070)", () => {
     await t.repos.incrementAttempts(g.id, { kind: "window", key: "window:0" });
     expect(await t.repos.attemptsUsed(g.id, { kind: "window", key: "window:0" })).toBe(1);
   });
+
+  it("a saved line counts attempts on its row; a line not saved yet (draft key) counts nothing and is not an error", async () => {
+    const g = await t.repos.createGame(A, DB_SETUP);
+    const [saved] = await t.repos.replaceHalfInningLines(g.id, "1-top", [line(10)]);
+    await t.repos.incrementAttempts(g.id, { kind: "line", key: `line:${saved!.id}` });
+    expect(await t.repos.attemptsUsed(g.id, { kind: "line", key: `line:${saved!.id}` })).toBe(2);
+    const draft = { kind: "line" as const, key: "line:draft:1-top:p0:play_by_play" };
+    expect(await t.repos.incrementAttempts(g.id, draft)).toBe(0);
+    expect(await t.repos.attemptsUsed(g.id, draft)).toBe(0);
+  });
 });

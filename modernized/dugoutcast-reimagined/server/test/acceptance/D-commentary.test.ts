@@ -1,6 +1,6 @@
 // Behavior contract section D: commentary writing. The pure pieces (budgets, scheduler, prompts, slots, backstop
-// validator) are implemented; the commentate stage that composes them is pending (src/jobs/stages/commentate.ts),
-// so the stage-level tests are expected failures tagged with their rule IDs.
+// validator) are tested directly; the stage-level tests run a whole film through the pipeline on fakes. The
+// regenerate endpoints (RB-048, RB-049, P1) are still pending and stay expected failures tagged with their rule IDs.
 
 import { afterEach, describe, expect, it } from "vitest";
 import { createFakeAi, createFakeWriter } from "../../src/ai/fake/index.ts";
@@ -70,7 +70,7 @@ describe("D. Commentary writing", () => {
     expect(isCallable({ kind: "pitch", flags: ["after_game_end"] })).toBe(false);
   });
 
-  it.fails("RB-040 after commentary is written, every pitch, ball in play and baserunning play has exactly one play-by-play line", async () => {
+  it("RB-040 after commentary is written, every pitch, ball in play and baserunning play has exactly one play-by-play line", async () => {
     const { h, id } = await processGame();
     const plays = (await h.repos.listPlays(id)).filter(isCallable);
     const lines = await h.repos.listLines(id);
@@ -89,7 +89,7 @@ describe("D. Commentary writing", () => {
     expect(wordCount(cut.text)).toBeLessThanOrEqual(6);
   });
 
-  it.fails("RB-041 an over-long line is sent back to the model once to shorten before it is cut", async () => {
+  it("RB-041 an over-long line is sent back to the model once to shorten before it is cut", async () => {
     const long = Array.from({ length: 60 }, () => "word").join(" ") + ".";
     const writer = createFakeWriter({
       output: (req) => {
@@ -170,7 +170,7 @@ describe("D. Commentary writing", () => {
     expect(validateTemplate("That makes it {score} with {outs} gone.", allow)).toEqual([]);
   });
 
-  it.fails("RB-045 a line with a bare score is regenerated within the half-inning's attempt budget", async () => {
+  it("RB-045 a line with a bare score is regenerated within the half-inning's attempt budget", async () => {
     let n = 0;
     const writer = createFakeWriter({
       output: (req) => {
@@ -186,7 +186,7 @@ describe("D. Commentary writing", () => {
     for (const l of lines) expect(l.text).not.toMatch(/\d+-\d+/);
   });
 
-  it.fails("RB-046 when the text model fails a half-inning after retries, it has no lines, the game is needs_review and no fallback text exists", async () => {
+  it("RB-046 when the text model fails a half-inning after retries, it has no lines, the game is needs_review and no fallback text exists", async () => {
     const writer = createFakeWriter({ output: () => ({ not: "a script" }) });
     const { h, id } = await processGame({ writer });
     const g = (await h.repos.getGameById(id))!;
@@ -205,7 +205,7 @@ describe("D. Commentary writing", () => {
     for (const c of calls) expect(c.tokensIn + c.tokensOut).toBeGreaterThan(0);
   });
 
-  it.fails("RB-047 commentary lines store the model and prompt version that produced them", async () => {
+  it("RB-047 commentary lines store the model and prompt version that produced them", async () => {
     const { h, id } = await processGame();
     const lines = await h.repos.listLines(id);
     expect(lines.length).toBeGreaterThan(0);

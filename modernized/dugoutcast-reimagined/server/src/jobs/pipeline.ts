@@ -2,6 +2,7 @@
 // can never leave a game in a status with no job behind it (or a job for a status it is no longer in).
 
 import { publicMessage } from "../ai/retry.ts";
+import { nextUtcMidnight } from "../domain/cost.ts";
 import { assertTransition } from "../domain/status.ts";
 import type { GameStatus, Stage } from "../domain/types.ts";
 import { TERMINAL_STATUSES } from "../domain/types.ts";
@@ -39,6 +40,18 @@ export async function advance(
     for (const j of jobs) await deps.queue.send(j.name, j.data, { db: scope.queueDb, startAfter: j.startAfter });
     return true;
   });
+}
+
+export const PAUSED_MESSAGE = "Processing is paused until tomorrow: today's AI spending limit has been reached.";
+
+/** Daily AI ceiling or the provider's daily quota: the stage re-queues itself for 00:00 UTC and resumes where it stopped. */
+export async function pauseUntilTomorrow(deps: PipelineDeps & { now: () => Date }, gameId: string, queue: QueueName): Promise<Date> {
+  const until = nextUtcMidnight(deps.now());
+  await deps.tx(async ({ repos, queueDb }) => {
+    await repos.patchGame(gameId, { pausedUntil: until, error: PAUSED_MESSAGE });
+    await deps.queue.send(queue, { gameId }, { db: queueDb, startAfter: until });
+  });
+  return until;
 }
 
 const NON_FINAL: readonly GameStatus[] = ["draft", "uploading", "queued", "ingesting", "analyzing", "scoring", "commentating", "assembling"];
