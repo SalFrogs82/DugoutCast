@@ -61,15 +61,16 @@ npm run dev:web       # Vite dev server, proxies /api
 `RUN_LIVE_TESTS=1 npm run test:live -w server` is opt-in and calls the real APIs: Gemini (needs a paid-tier
 `GEMINI_API_KEY`) and the Claude script writer (needs `ANTHROPIC_API_KEY`); each part skips without its key.
 From `server/`, `node --env-file=.env scripts/compare-writers.ts <gameId>` compares the Gemini and Claude scripts on
-one scored game (see `server/RUNBOOK.md`, "Choose the script writer").
+one scored game, and `--sample` does it on a scripted seven-inning game with no database (see `server/RUNBOOK.md`,
+"Choose the script writer").
 `node server/scripts/feasibility.ts` is the Phase 0 harness (see the architecture's feasibility gate).
 
 **Test conventions:** every acceptance test title starts with its rule id. A rule not yet implemented is a real test
 wrapped in `it.fails("RB-0xx …")` (it runs and is reported as an expected failure); flipping it to `it` is the
 definition of done. Never `it.skip` a rule. AI is always a fake in tests; FFmpeg tests generate tiny `lavfi` fixtures.
 
-**Status (2026-12-03, after the server stages and the script-writer setting):** 212 tests executed (server 106, web
-92, db 14): 190 pass, 22 expected failures covering 11 pending rules; all 71 spec rules have a test. The live suite
+**Status (2026-12-03, after the server stages and the script-writer setting):** 215 tests executed (server 109, web
+92, db 14): 193 pass, 22 expected failures covering 11 pending rules; all 71 spec rules have a test. The live suite
 (2 tests) skips without `RUN_LIVE_TESTS=1` and the keys. The whole server pipeline runs end to end
 (`ingest → playback ∥ analyze → score → commentate → assemble → render`), on fakes in the acceptance suite and once on
 real FFmpeg with a generated film (E-voice-render, "end to end on real FFmpeg"). `npm run gate:p0 -w server` passes.
@@ -153,7 +154,11 @@ build; the build fails without them).
 5. **Choose the script writer:**
    - Verify the Claude writer live with a valid Console key (`RUN_LIVE_TESTS=1 npm run test:live -w server`). It has
      been tested only against a fake client; the one live attempt was rejected for an invalid key.
-   - Then run `scripts/compare-writers.ts` on a scored real game and set `SCRIPT_PROVIDER`.
+   - Then run `scripts/compare-writers.ts --sample --halves all` (no film needed), confirm on a scored real game when
+     one exists, and set `SCRIPT_PROVIDER`.
+   - In the cloud environment, `ANTHROPIC_API_KEY` was saved as an environment variable on 2026-12-03, but neither
+     this session nor a new one could see it. Check that first in a new session, using a presence check that never
+     prints the value.
 6. **Custom voices**, when the announcers' recordings and consent exist: the ElevenLabs adapter in the architecture's
    "Script and voice providers" section.
 7. Known limits:

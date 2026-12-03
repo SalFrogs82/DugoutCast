@@ -38,10 +38,13 @@ one served the call.
 2. Check the key: with the worker's variables in the shell (`set -a; . ./.env; set +a`),
    `RUN_LIVE_TESTS=1 npm run test:live` runs one half-inning through the real Claude writer (a few cents) and the
    Gemini live tests if `GEMINI_API_KEY` is set.
-3. Compare on a game that has been scored, from `server/`:
-   `node --env-file=.env scripts/compare-writers.ts <gameId>` (two half-innings by default; `--halves all` for the whole
-   game, one paid call per writer per half-inning). It writes `compare-<gameId>.md`, which holds roster names: keep it
-   local.
+3. Compare, from `server/`:
+   - Before any film has been processed: `node --env-file=.env scripts/compare-writers.ts --sample --halves all`. The
+     scripted sample game (`src/jobs/sample-game.ts`: seven innings, lead changes, a walk-off) needs no database.
+   - On a game that has been scored: `node --env-file=.env scripts/compare-writers.ts <gameId>`.
+   - Two half-innings by default; `--halves all` for the whole game (14 on the sample). Each half-inning is one paid
+     call per writer.
+   - It writes `compare-sample.md` or `compare-<gameId>.md`. A real game's report holds roster names: keep it local.
 4. Switch by setting `SCRIPT_PROVIDER=claude` and restarting the worker. Games already past `commentate` keep their
    script. Switch back by setting it to `gemini`.
 

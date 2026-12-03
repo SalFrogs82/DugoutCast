@@ -352,6 +352,9 @@ else in the design changes).
   - It puts every script through the stage's own checks (`checkScript`) and writes a Markdown report: the filled lines
     side by side, usable scripts, tokens, cost and time.
   - It defaults to two half-innings, to keep a first run cheap.
+  - `--sample` runs it on a scripted seven-inning game (`src/jobs/sample-game.ts`) that the engine scores, with
+    invented teams, five lead changes and a walk-off. It needs no database, so the writers can be compared before any
+    film has been processed.
   - It saves nothing to the game and is outside the ledger; the report is the record. The report holds roster names,
     so it is git-ignored.
   - The decision rule: the writer whose scripts pass the checks more often wins; on a tie, the one the owner prefers to
