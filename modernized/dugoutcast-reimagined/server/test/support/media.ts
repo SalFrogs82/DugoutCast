@@ -1,0 +1,40 @@
+// A MediaPort stand-in for pipeline tests that do not need real FFmpeg: probe reports a fixed film, clips are tiny
+// placeholder files. Media behaviour itself is tested with real FFmpeg in A-upload-ingest and E-voice-render.
+
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { MediaPort } from "../../src/jobs/context.ts";
+import type { ProbeResult } from "../../src/media/probe.ts";
+
+export function fakeProbe(durationSec: number): ProbeResult {
+  return {
+    durationSec,
+    container: "mov,mp4,m4a,3gp,3g2,mj2",
+    video: { codec: "h264", width: 1920, height: 1080, rotation: 0, fps: 30 },
+    audio: { codec: "aac", sampleRate: 48_000, channels: 2 },
+  };
+}
+
+export function fakeMedia(durationSec: number): MediaPort & { clips: number[] } {
+  const clips: number[] = [];
+  return {
+    clips,
+    async probe() {
+      return fakeProbe(durationSec);
+    },
+    async playbackCopy(_input, output) {
+      await writeFile(output, "placeholder playback copy");
+    },
+    async poster(_input, output) {
+      await writeFile(output, "placeholder poster");
+    },
+    async cutClip(_game, window) {
+      clips.push(window.idx);
+      const dir = await mkdtemp(join(tmpdir(), "dc-clip-"));
+      const path = join(dir, "window.mp4");
+      await writeFile(path, `placeholder clip ${window.idx}`);
+      return { path, mimeType: "video/mp4", cleanup: () => rm(dir, { recursive: true, force: true }) };
+    },
+  };
+}
