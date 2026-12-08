@@ -16,6 +16,9 @@ export default defineConfig(({ mode }) => {
       proxy: {
         // SSE (/api/games/{id}/events) goes through the same proxy; http-proxy streams it unbuffered.
         "/api": { target: apiTarget, changeOrigin: false },
+        // With STORAGE_DRIVER=local the server signs media and upload URLs against APP_URL (this dev URL), so
+        // /storage must reach the server too.
+        "/storage": { target: apiTarget, changeOrigin: false },
       },
     },
     build: {
