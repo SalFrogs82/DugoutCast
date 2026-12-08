@@ -8,7 +8,6 @@ import { NotFoundError } from "../api/client.ts";
 import { subscribeToGame } from "../api/events.ts";
 import {
   queryKeys,
-  useAnnouncers,
   useCommentary,
   useDeleteGame,
   useGame,
@@ -18,6 +17,7 @@ import {
 } from "../api/queries.ts";
 import type { FailedEvent, Game, StageProgress as StageProgressItem } from "../api/types.ts";
 import { BroadcastPlayer } from "../components/BroadcastPlayer.tsx";
+import { talentOf } from "../components/CaptionBanner.tsx";
 import { DownloadButton } from "../components/DownloadButton.tsx";
 import { FilmPicker, type PickedFilm } from "../components/FilmPicker.tsx";
 import { ReviewList } from "../components/ReviewList.tsx";
@@ -78,7 +78,6 @@ export function GamePage() {
   const playable = game ? isPlayable(game.status) : false;
   const plays = usePlays(id, playable);
   const commentary = useCommentary(id, playable);
-  const announcers = useAnnouncers();
   const retry = useRetryGame(id);
   const render = useRenderBroadcast(id);
   const del = useDeleteGame();
@@ -155,7 +154,7 @@ export function GamePage() {
             game={game}
             plays={plays.data ?? []}
             lines={commentary.data ?? []}
-            talent={announcers.data?.talent ?? []}
+            talent={talentOf(game.booth)}
           />
           <DownloadButton
             href={api.mediaPath(game.id, "broadcast_mp4")}

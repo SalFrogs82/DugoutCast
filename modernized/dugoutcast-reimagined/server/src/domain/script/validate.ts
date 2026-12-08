@@ -5,6 +5,7 @@
 // A rejected line is regenerated within the half-inning's attempt budget.
 
 import type { GameSetup } from "../types.ts";
+import { ANNOUNCERS } from "../booth.ts";
 import { BOOTH_TALENT } from "../styles.ts";
 import { isKnownSlot, parseSlots } from "./slots.ts";
 
@@ -67,18 +68,18 @@ function norm(word: string): string {
   return word.toLowerCase().replace(/[’]/g, "'").replace(/^'+|'+$/g, "");
 }
 
-/** Every word of both rosters, both team names and the booth's names, lower-cased. */
+/** Every word of both rosters, both team names and the names of the game's booth (RB-056), lower-cased. */
 export function buildAllowList(
-  setup: Pick<GameSetup, "homeTeam" | "awayTeam" | "roster" | "opponentRoster">,
+  setup: Pick<GameSetup, "homeTeam" | "awayTeam" | "roster" | "opponentRoster"> & Partial<Pick<GameSetup, "voices">>,
   extra: readonly string[] = [],
 ): Set<string> {
+  const booth = setup.voices ? [ANNOUNCERS[setup.voices.play_by_play].displayName, ANNOUNCERS[setup.voices.color].displayName] : [BOOTH_TALENT.play_by_play.displayName, BOOTH_TALENT.color.displayName];
   const names = [
     setup.homeTeam,
     setup.awayTeam,
     ...setup.roster.map((r) => r.name),
     ...setup.opponentRoster.map((r) => r.name),
-    BOOTH_TALENT.play_by_play.displayName,
-    BOOTH_TALENT.color.displayName,
+    ...booth,
     ...extra,
   ];
   const allow = new Set<string>();

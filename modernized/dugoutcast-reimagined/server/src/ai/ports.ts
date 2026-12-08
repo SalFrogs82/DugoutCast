@@ -9,6 +9,8 @@ export interface ModelUsage {
   tokensIn: number;
   tokensOut: number;
   audioSec?: number | undefined;
+  /** Characters of text sent, for TTS priced per character (ElevenLabs). */
+  charsIn?: number | undefined;
 }
 
 /** Raw model output plus what the ledger needs. Output is unvalidated: callers validate with ai/schemas.ts. */
@@ -55,6 +57,16 @@ export interface AiPorts {
   observer: VideoObserver;
   writer: ScriptWriter;
   voice: Voice;
+  /** Voices picked announcers (RB-056), on ElevenLabs; absent when ElevenLabs is not set up. */
+  customVoice?: Voice | undefined;
+}
+
+/** A picked announcer's voice is not set up (ELEVENLABS_*), so their seat cannot be voiced: a configuration error. */
+export class VoiceNotConfiguredError extends Error {
+  constructor(announcer: string) {
+    super(`No ElevenLabs voice is set up for announcer ${announcer} (ELEVENLABS_API_KEY, ELEVENLABS_VOICES_JSON)`);
+    this.name = "VoiceNotConfiguredError";
+  }
 }
 
 /** A provider HTTP failure, normalised so retry.ts can classify it without knowing the SDK. */

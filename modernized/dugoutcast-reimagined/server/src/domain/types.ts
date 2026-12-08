@@ -45,6 +45,10 @@ export type Stage = (typeof STAGES)[number];
 export const ANNOUNCER_STYLE_IDS = ["national_tv", "homer_dugout", "analytical_coach", "retro_radio"] as const;
 export type AnnouncerStyleId = (typeof ANNOUNCER_STYLE_IDS)[number];
 
+/** Announcers the game setup can put in the booth's two seats (RB-056); see domain/booth.ts. */
+export const ANNOUNCER_IDS = ["ray_donnelly", "gary_lindell", "kelsey_ward", "erin_matthews", "walt_hensley", "hank_purcell"] as const;
+export type AnnouncerId = (typeof ANNOUNCER_IDS)[number];
+
 export const PLAY_KINDS = ["pitch", "ball_in_play", "baserunning", "substitution", "dead_time", "inning_break"] as const;
 export type PlayKind = (typeof PLAY_KINDS)[number];
 
@@ -186,6 +190,8 @@ export interface GameSetup {
   opponentRoster: RosterEntry[];
   scheduledInnings: number;
   announcerStyle: AnnouncerStyleId;
+  /** The announcers picked for the two seats (RB-056). Absent: the style's Gemini voices and the default booth. */
+  voices?: { play_by_play: AnnouncerId; color: AnnouncerId } | undefined;
   /** "MM:SS" or "H:MM:SS" of the first pitch; analysis starts there. */
   filmStartsAt?: string | undefined;
   lineScore?: LineScore | undefined;

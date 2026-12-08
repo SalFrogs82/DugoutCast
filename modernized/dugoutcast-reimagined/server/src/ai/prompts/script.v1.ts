@@ -1,8 +1,9 @@
 // script.v1: the two-person booth script for one half-inning (RB-040 - RB-045). The model writes slot text;
 // code fills names and facts. The chosen style is applied in full: description, sample call, tempo and energy
-// guidance and the booth's names (RB-043). Team names and the rooting side are user data, so they travel only
+// guidance and the booth's names (RB-043; the picked announcers' names when the setup picks them, RB-056). Team names and the rooting side are user data, so they travel only
 // in the data block (RB-013).
 
+import type { Booth } from "../../domain/booth.ts";
 import type { AnnouncerStyle } from "../../domain/styles.ts";
 import { BOOTH_TALENT } from "../../domain/styles.ts";
 import type { GameSetup, Play } from "../../domain/types.ts";
@@ -41,9 +42,9 @@ const SLOT_RULES = [
   "Team names from the data block may be written directly.",
 ].join("\n");
 
-function styleSection(style: AnnouncerStyle): string {
-  const pbp = BOOTH_TALENT.play_by_play;
-  const color = BOOTH_TALENT.color;
+function styleSection(style: AnnouncerStyle, booth: Pick<Booth, "play_by_play" | "color"> | undefined): string {
+  const pbp = booth?.play_by_play ?? BOOTH_TALENT.play_by_play;
+  const color = booth?.color ?? BOOTH_TALENT.color;
   const lines = [
     `Broadcast style: ${style.name} (${style.badge}).`,
     `How it sounds: ${style.description}`,
@@ -64,6 +65,8 @@ function styleSection(style: AnnouncerStyle): string {
 export function buildScriptRequest(input: {
   setup: Pick<GameSetup, "homeTeam" | "awayTeam" | "ourSide">;
   style: AnnouncerStyle;
+  /** Who is in the booth; default: the default talent. */
+  booth?: Booth | undefined;
   half: HalfInning;
   plays: readonly Play[];
   budgets: readonly PlayBudget[];
@@ -113,7 +116,7 @@ export function buildScriptRequest(input: {
 
   const instruction = [
     "You write the words for a two-person softball broadcast booth.",
-    styleSection(style),
+    styleSection(style, input.booth),
     SLOT_RULES,
     task,
     dataBlockNotice(TAG),

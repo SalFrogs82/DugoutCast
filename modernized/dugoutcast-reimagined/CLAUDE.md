@@ -9,7 +9,7 @@ specification source, never as a template).
 
 | What | File |
 |---|---|
-| Capabilities, priorities (P0/P1/P2/dropped), domain model, HTTP contract (OpenAPI), NFRs, the 71 behavior rules (RB-###) | `analysis/dugoutcast/AI_NATIVE_SPEC.md` |
+| Capabilities, priorities (P0/P1/P2/dropped), domain model, HTTP contract (OpenAPI), NFRs, the 73 behavior rules (RB-###) | `analysis/dugoutcast/AI_NATIVE_SPEC.md` |
 | Architecture, job design, status transitions, time budget, Target versions, security, deployment, scaffolding conventions | `analysis/dugoutcast/REIMAGINED_ARCHITECTURE.md` |
 | Legacy business rules (BR-###) with citations | `analysis/dugoutcast/BUSINESS_RULES.md` |
 | Legacy data objects (nothing was persisted) | `analysis/dugoutcast/DATA_OBJECTS.md` |
@@ -35,8 +35,8 @@ One npm workspace (this directory), one lockfile, one Docker image (`server/Dock
 
 | Service | Directory | Runs as | Owns | Rules |
 |---|---|---|---|---|
-| server | `server/` | `api` process (Fastify 5; also serves `web/dist`) and `worker` process (pg-boss 12), TypeScript run directly by Node 26 | auth, HTTP API (`src/api/contract.ts` is the single source of the contract), stage jobs, crons, AI ports/adapters/fakes and spend guard, game-state engine, script slots and validation, media (FFmpeg), storage (R2 / local), Drizzle schema | RB-001 – RB-005, RB-007, RB-008, RB-010 – RB-017, RB-020 – RB-031, RB-040 – RB-049, RB-050 – RB-055, RB-060 – RB-072 |
-| web | `web/` | static SPA built by Vite 8 (React 19, Tailwind 4, React Router 8, TanStack Query 5) | sign-in, game setup, resumable upload, live progress, broadcast player (sync, Web Audio mixer, URL refresh), captions, scorebug, play list, download | RB-006, RB-100 – RB-113 |
+| server | `server/` | `api` process (Fastify 5; also serves `web/dist`) and `worker` process (pg-boss 12), TypeScript run directly by Node 26 | auth, HTTP API (`src/api/contract.ts` is the single source of the contract), stage jobs, crons, AI ports/adapters/fakes and spend guard, game-state engine, script slots and validation, media (FFmpeg), storage (R2 / local), Drizzle schema | RB-001 – RB-005, RB-007, RB-008, RB-010 – RB-017, RB-020 – RB-031, RB-040 – RB-049, RB-050 – RB-056, RB-060 – RB-072 |
+| web | `web/` | static SPA built by Vite 8 (React 19, Tailwind 4, React Router 8, TanStack Query 5) | sign-in, game setup, resumable upload, live progress, broadcast player (sync, Web Audio mixer, URL refresh), captions, scorebug, play list, download | RB-006, RB-100 – RB-114 |
 
 Processing chain per game (one pg-boss job per stage, per-unit checkpoint rows, status change and next enqueue in one
 transaction): `ingest → playback ∥ analyze → score → commentate → assemble → (ready / needs_review) → render`.
@@ -69,9 +69,10 @@ one scored game, and `--sample` does it on a scripted seven-inning game with no 
 wrapped in `it.fails("RB-0xx …")` (it runs and is reported as an expected failure); flipping it to `it` is the
 definition of done. Never `it.skip` a rule. AI is always a fake in tests; FFmpeg tests generate tiny `lavfi` fixtures.
 
-**Status (2026-12-03, after the server stages and the script-writer setting):** 215 tests executed (server 109, web
-92, db 14): 193 pass, 22 expected failures covering 11 pending rules; all 71 spec rules have a test. The live suite
-(2 tests) skips without `RUN_LIVE_TESTS=1` and the keys. The whole server pipeline runs end to end
+**Status (2026-12-07, after the picked announcer voices):** 248 tests (server 136, web 98, db 14; the db suite was last
+run 2026-12-03): 226 pass, 22 expected failures covering 11 pending rules; all 73 spec rules have a test. The live
+suite (4 tests: Gemini, Claude, ElevenLabs ×2) skips without `RUN_LIVE_TESTS=1` and the keys; the ElevenLabs part
+passed against the real API on 2026-12-07. The whole server pipeline runs end to end
 (`ingest → playback ∥ analyze → score → commentate → assemble → render`), on fakes in the acceptance suite and once on
 real FFmpeg with a generated film (E-voice-render, "end to end on real FFmpeg"). `npm run gate:p0 -w server` passes.
 Pending:
@@ -101,22 +102,27 @@ Server design notes worth knowing before changing the stages:
 - **Every configured model needs a price:** `loadConfig` refuses to start a worker while the video, writer (and Claude
   fallback) or TTS model has no entry in `AI_PRICES_JSON`. If one goes missing anyway, `analyze` stops at once and
   fails the game with `AI_MISCONFIGURED_MESSAGE` and an alert, instead of retrying forever.
-- **Custom announcer voices are designed, not built:** an ElevenLabs adapter behind the `Voice` port, selected by
-  `VOICE_PROVIDER`, with voice IDs in config, 24 kHz mono PCM so the audio path is unchanged, and per-character
-  pricing. See the architecture's "Script and voice providers" section.
+- **Announcers are picked per game (RB-056, RB-114, owner decision 2026-12-07):** six named announcers with
+  ElevenLabs voices (`src/domain/booth.ts`; voice IDs in `ELEVENLABS_VOICES_JSON`). The setup's `voices` picks one per
+  seat; `boothFor(setup)` then drives the script's names, the name check, the captions, `Game.booth` and which voice
+  port each seat uses (`AiPorts.customVoice` = `src/ai/elevenlabs/`, 24 kHz PCM, priced per character). No pick: the
+  default talent in the style's Gemini voices. A picked voice that is no longer configured fails the game at
+  `commentate` with the setup message; it is never swapped for another voice. See the architecture's "Picked
+  announcer voices".
 
 ## Configuration (names only)
 
 Values come only from the environment; `server/.env.example` and `web/.env.example` list every name with fake values.
 In production they are Railway service variables; the R2 keys come from the Cloudflare dashboard, the Gemini key from a
 paid-tier Google AI project, the Claude key (only needed when `SCRIPT_PROVIDER=claude` or for the writer comparison)
-from the Claude Console, the SMTP URL from Resend.
+from the Claude Console, the ElevenLabs key from the ElevenLabs workspace that owns the announcer voices, the SMTP URL
+from Resend.
 
 `NODE_ENV`, `PORT`, `APP_URL`, `AUTH_SECRET`, `INVITE_EMAILS`, `ADMIN_EMAILS`, `DATABASE_URL`, `TEST_DATABASE_URL`,
 `STORAGE_DRIVER`, `DATA_DIR`, `STORAGE_ENDPOINT`, `STORAGE_BUCKET`, `STORAGE_ACCESS_KEY_ID`,
 `STORAGE_SECRET_ACCESS_KEY`, `AI_PROVIDER`, `GEMINI_API_KEY`, `GEMINI_VIDEO_MODEL`, `GEMINI_TEXT_MODEL`,
 `GEMINI_TTS_MODEL`, `SCRIPT_PROVIDER`, `ANTHROPIC_API_KEY`, `CLAUDE_SCRIPT_MODEL`, `CLAUDE_FALLBACK_MODEL`,
-`CLAUDE_EFFORT`, `AI_PRICES_JSON`, `MAX_GAME_AI_USD`, `MAX_DAILY_AI_USD`, `SMTP_URL`, `MAIL_FROM`,
+`CLAUDE_EFFORT`, `ELEVENLABS_API_KEY`, `ELEVENLABS_TTS_MODEL`, `ELEVENLABS_VOICES_JSON`, `AI_PRICES_JSON`, `MAX_GAME_AI_USD`, `MAX_DAILY_AI_USD`, `SMTP_URL`, `MAIL_FROM`,
 `RETENTION_DAYS`, `STUCK_AFTER_MIN`; web (development only): `API_PROXY_TARGET`. Docker build args: `FFMPEG_URL`, `FFMPEG_SHA256` (the pinned FFmpeg 9.0.2 static
 build; the build fails without them).
 
@@ -130,7 +136,7 @@ build; the build fails without them).
 | `server.ts:433`, `:492` `POST /api/generate-tts`, `/generate-dual-tts` | TTS returned raw PCM labelled as playable; dual version unused | `Voice` port (`server/src/ai/ports.ts`), `server/src/media/audio.ts`, `track.ts`; RB-050 – RB-053 |
 | `server.ts:16`, `:561` WebSocket `/api/live-booth` | Real-time voice booth (broken) | Dropped (CAP-21) |
 | No persistence anywhere | Everything lived in browser memory | PostgreSQL via Drizzle (`server/src/db/schema.ts`), R2 storage (`server/src/storage/`); RB-060 – RB-072 |
-| `src/data/mockScenarios.ts:3-48` personas, booth talent, voices | Hard-coded demo personas with demo team and player names | `server/src/domain/styles.ts` (slots instead of names; analytical style rewritten around what film shows) |
+| `src/data/mockScenarios.ts:3-48` personas, booth talent, voices | Hard-coded demo personas with demo team and player names | `server/src/domain/styles.ts` (slots instead of names; analytical style rewritten around what film shows); picked announcers in `server/src/domain/booth.ts` |
 | `src/components/VideoUploadModal.tsx` | Upload capped at a 14 s clip in the browser | `web/src/upload/`, `web/src/components/Uploader.tsx`, `web/src/pages/NewGame.tsx`; RB-006, RB-008 |
 | `src/components/VideoTrackingPlayer.tsx`, `src/utils/audioEngine.ts` | Player with faked tracking overlays; audio not synced to video | `web/src/player/` (`sync.ts`, `mixer.ts`, `urls.ts`, `captions.ts`, `scorebug.ts`, `seek.ts`), `web/src/components/BroadcastPlayer.tsx`; RB-100 – RB-106, RB-113 |
 | `src/components/CommentatorBoothPanel.tsx`, `BroadcastTeamShowcase.tsx` | Caption banner and booth cards | `web/src/components/CaptionBanner.tsx`, `StylePicker.tsx`; RB-109, RB-110 |
@@ -159,8 +165,9 @@ build; the build fails without them).
    - In the cloud environment, `ANTHROPIC_API_KEY` was saved as an environment variable on 2026-12-03, but neither
      this session nor a new one could see it. Check that first in a new session, using a presence check that never
      prints the value.
-6. **Custom voices**, when the announcers' recordings and consent exist: the ElevenLabs adapter in the architecture's
-   "Script and voice providers" section.
+6. **Announcer voices:** hear one real game voiced by picked announcers, end to end, and adjust the intensity mapping
+   (`voiceSettings` in `src/ai/elevenlabs/index.ts`) by ear. The ElevenLabs quota and rate-limit error shapes are
+   assumed from the docs, not seen live. Changing a game's announcers after voicing waits for RB-049 (restyle).
 7. Known limits:
    - The RB-067 rate limiter is per api process (fine for one replica).
    - Cost ceilings are checked before each call, so a pool can overshoot by up to pool − 1 calls.

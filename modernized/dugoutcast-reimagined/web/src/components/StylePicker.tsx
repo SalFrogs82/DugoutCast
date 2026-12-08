@@ -1,6 +1,7 @@
 // RB-109 (keeps BR-038 - BR-042): the four styles with names, descriptions and sample calls; National Championship
 // Broadcast (national_tv) is the default; the chosen style's voices are shown. The catalog comes from
-// GET /api/announcers (the server's styles.ts), never from constants here.
+// GET /api/announcers (the server's styles.ts), never from constants here. When the announcers are picked instead
+// (RB-114), the style no longer chooses the voices, so they are not shown.
 
 import { useId } from "react";
 import type { AnnouncerStyle, AnnouncerStyleId } from "../api/types.ts";
@@ -9,9 +10,11 @@ export interface StylePickerProps {
   styles: readonly AnnouncerStyle[];
   value: AnnouncerStyleId;
   onChange: (id: AnnouncerStyleId) => void;
+  /** Show the style's own voices (false while picked announcers voice the game). Default true. */
+  showVoices?: boolean;
 }
 
-export function StylePicker({ styles, value, onChange }: StylePickerProps) {
+export function StylePicker({ styles, value, onChange, showVoices = true }: StylePickerProps) {
   const name = useId();
   const chosen = styles.find((s) => s.id === value);
   return (
@@ -50,7 +53,7 @@ export function StylePicker({ styles, value, onChange }: StylePickerProps) {
           </label>
         );
       })}
-      {chosen ? (
+      {chosen && showVoices ? (
         <p aria-label="Booth voices" className="text-sm text-slate-700">
           Play-by-play voice: <strong>{chosen.pbpVoice}</strong> · Color voice: <strong>{chosen.colorVoice}</strong>
         </p>

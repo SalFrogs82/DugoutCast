@@ -1,5 +1,5 @@
 // CAP-01 + CAP-02: game setup (teams, our side, innings, rosters, announcer style, optional line score and film
-// start) and the film upload. RB-006 (upload validation and recovery), RB-109 (style picker).
+// start) and the film upload. RB-006 (upload validation and recovery), RB-109 (style picker), RB-114 (announcers).
 
 import { useState, type FormEvent } from "react";
 import { useNavigate } from "react-router";
@@ -18,6 +18,7 @@ import { LineScoreEditor } from "../components/LineScoreEditor.tsx";
 import { RosterEditor } from "../components/RosterEditor.tsx";
 import { StylePicker } from "../components/StylePicker.tsx";
 import { Uploader } from "../components/Uploader.tsx";
+import { VoicePicker } from "../components/VoicePicker.tsx";
 
 const EMPTY_SETUP: GameSetup = {
   homeTeam: "",
@@ -42,6 +43,7 @@ export function cleanSetup(s: GameSetup): GameSetup {
   out.opponentRoster = cleanRoster(s.opponentRoster);
   out.scheduledInnings = s.scheduledInnings ?? SETUP_LIMITS.scheduledInningsDefault;
   out.announcerStyle = s.announcerStyle ?? DEFAULT_ANNOUNCER_STYLE;
+  if (s.voices) out.voices = s.voices;
   if (s.filmStartsAt?.trim()) out.filmStartsAt = s.filmStartsAt.trim();
   if (s.lineScore) out.lineScore = s.lineScore;
   if (s.finalScore) out.finalScore = s.finalScore;
@@ -59,6 +61,10 @@ export function NewGamePage() {
 
   const fieldErrors = createGame.error instanceof ValidationError ? createGame.error.fields : {};
   const set = (patch: Partial<GameSetup>) => setSetup((s) => ({ ...s, ...patch }));
+  // RB-114: with announcer voices set up, the game is called by a picked pair (preselected by the server).
+  const offered = announcers.data?.announcers ?? [];
+  const voices = announcers.data?.defaultPick ? (setup.voices ?? announcers.data.defaultPick) : undefined;
+  const voiceError = fieldErrors["voices.play_by_play"] ?? fieldErrors["voices.color"] ?? fieldErrors.voices;
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -67,7 +73,7 @@ export function NewGamePage() {
       setFormError("Choose the game film to upload.");
       return;
     }
-    createGame.mutate(cleanSetup(setup), { onSuccess: (game) => setCreated(game) });
+    createGame.mutate(cleanSetup({ ...setup, ...(voices ? { voices } : {}) }), { onSuccess: (game) => setCreated(game) });
   };
 
   if (created && film) {
@@ -144,11 +150,20 @@ export function NewGamePage() {
       </fieldset>
 
       {announcers.data ? (
-        <StylePicker
-          styles={announcers.data.styles}
-          value={setup.announcerStyle ?? DEFAULT_ANNOUNCER_STYLE}
-          onChange={(announcerStyle) => set({ announcerStyle })}
-        />
+        <>
+          {voices ? (
+            <>
+              <VoicePicker announcers={offered} value={voices} onChange={(v) => set({ voices: v })} />
+              {voiceError ? <p className="text-sm text-red-700">{voiceError}</p> : null}
+            </>
+          ) : null}
+          <StylePicker
+            styles={announcers.data.styles}
+            value={setup.announcerStyle ?? DEFAULT_ANNOUNCER_STYLE}
+            onChange={(announcerStyle) => set({ announcerStyle })}
+            showVoices={!voices}
+          />
+        </>
       ) : announcers.isError ? (
         <p role="alert">Announcer styles couldn't be loaded. The default style will be used.</p>
       ) : (

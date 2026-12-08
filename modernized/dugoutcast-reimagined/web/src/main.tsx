@@ -23,7 +23,12 @@ const api = createApiClient({
   },
 });
 
-const services: Services = { api, createEventSource: browserEventSource, createAudioContext: browserAudioContext };
+const services: Services = {
+  api,
+  createEventSource: browserEventSource,
+  createAudioContext: browserAudioContext,
+  createSampleAudio: (url) => new Audio(url),
+};
 router = createBrowserRouter(createAppRoutes(services, queryClient));
 
 const root = document.getElementById("root");

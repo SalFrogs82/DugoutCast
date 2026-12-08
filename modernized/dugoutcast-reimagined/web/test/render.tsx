@@ -8,6 +8,7 @@ import { createAppRoutes } from "../src/router.tsx";
 import type { Services } from "../src/services.tsx";
 import { FakeAudioContext } from "./fakes/audio.ts";
 import { FakeEventSource } from "./fakes/event-source.ts";
+import { FakeSampleAudio } from "./fakes/sample-audio.ts";
 import { ORIGIN } from "./fixtures.ts";
 
 export function testQueryClient(): QueryClient {
@@ -19,6 +20,7 @@ export function testServices(patch: Partial<Services> = {}): Services {
     api: createApiClient({ baseUrl: ORIGIN }),
     createEventSource: FakeEventSource.factory,
     createAudioContext: () => new FakeAudioContext(),
+    createSampleAudio: FakeSampleAudio.factory,
     ...patch,
   };
 }

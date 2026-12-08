@@ -12,7 +12,7 @@ export const auth = { session: SESSION as Session | null };
 
 export const defaultHandlers = [
   http.get(api("/api/auth/get-session"), () => HttpResponse.json(auth.session)),
-  http.get(api("/api/announcers"), () => HttpResponse.json({ styles: STYLES, talent: TALENT })),
+  http.get(api("/api/announcers"), () => HttpResponse.json({ styles: STYLES, talent: TALENT, announcers: [], defaultPick: null })),
 ];
 
 export const server = setupServer(...defaultHandlers);

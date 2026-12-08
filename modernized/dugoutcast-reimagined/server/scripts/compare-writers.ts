@@ -103,7 +103,7 @@ try {
   const out = values.out ?? `compare-${game.name}.md`;
   await writeFile(out, comparisonMarkdown(report));
   for (const t of report.totals) {
-    console.log(`${t.label} (${t.model}): ${t.usable} of ${t.halves} scripts usable, $${t.costUsd.toFixed(2)}, ${(t.latencyMs / 1000).toFixed(1)} s`);
+    console.log(`${t.label} (${t.model}): ${t.usable} of ${t.halves} scripts usable, ${t.flaggedLines} of ${t.lines} lines flagged by the name check, $${t.costUsd.toFixed(2)}, ${(t.latencyMs / 1000).toFixed(1)} s`);
   }
   console.log(`Report: ${out}`);
 } catch (e) {

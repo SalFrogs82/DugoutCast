@@ -80,6 +80,35 @@ describe("compare writers", () => {
     expect(comparisonMarkdown(report)).toContain("ModelHttpError 503");
   });
 
+  it("a script the name check rejects still shows its lines as written, with the flagged words, and the totals count them", async () => {
+    const base = createFakeWriter();
+    const flaggy: ScriptWriter = {
+      model: "flaggy",
+      async writeHalfInning(input) {
+        const r = await base.writeHalfInning(input);
+        const lines = (r.output as { lines: { text: string }[] }).lines;
+        lines[1]!.text = "Bouncer to short.";
+        return r;
+      },
+    };
+    const report = await compareWriters({ setup: SETUP, plays: PLAYS, filmEndSec: 140, prices: {}, writers: [{ label: "Clean", writer: createFakeWriter() }, { label: "Flaggy", writer: flaggy }] });
+
+    const [clean, flagged] = report.halves[0]!.results;
+    expect(clean!.lines.every((l) => l.flagged.length === 0)).toBe(true);
+    expect(flagged).toMatchObject({ ok: false, error: expect.stringMatching(/backstop/) });
+    expect(flagged!.lines).toHaveLength(9);
+    expect(flagged!.lines[1]).toMatchObject({ text: "Bouncer to short.", flagged: ["Bouncer"] });
+    expect(flagged!.lines.filter((l) => l.flagged.length > 0)).toHaveLength(1);
+    expect(report.totals.map((t) => [t.label, t.usable, t.lines, t.flaggedLines])).toEqual([
+      ["Clean", 2, 18, 0],
+      ["Flaggy", 0, 18, 2],
+    ]);
+
+    const md = comparisonMarkdown(report);
+    expect(md).toContain("2 of 18");
+    expect(md).toContain("⚠ Bouncer to short. (flagged: Bouncer)");
+  });
+
   it("maxHalves caps the spend to the first half-innings", async () => {
     const a = createFakeWriter();
     const report = await compareWriters({ setup: SETUP, plays: PLAYS, filmEndSec: 140, prices: {}, maxHalves: 1, writers: [{ label: "Only", writer: a }] });

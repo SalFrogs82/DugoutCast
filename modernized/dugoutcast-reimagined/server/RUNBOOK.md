@@ -23,10 +23,24 @@ One page for the 3 a.m. page. Every alert email names a game id and stage; nothi
 Not retried: the game pauses (`paused_until`, plain message to the owner) and its resume job is scheduled for
 00:00 UTC, when it continues from the windows it had not finished. There is no manual early resume yet.
 
+## Announcer voices (ElevenLabs)
+
+- **Which voices are offered:** announcer ids and names are in `src/domain/booth.ts`; `ELEVENLABS_VOICES_JSON` maps
+  each id to an ElevenLabs voice ID. An announcer is offered only when its voice ID and `ELEVENLABS_API_KEY` are set.
+  Remove one by deleting its entry and restarting the api and worker. Rename one in `booth.ts`.
+- **Check after a change:** with the worker's variables in the shell, `RUN_LIVE_TESTS=1 npm run test:live` voices one
+  short line in the first configured voice and fetches its sample clip (a fraction of a cent).
+- **A game failed with "the AI service is not configured" at `commentate`:** a voice it picked is no longer set up
+  (or the key is missing). Restore the entry and press Retry; nothing has been written for that game yet.
+- **Credits ran out:** ElevenLabs answers `quota_exceeded`; the game pauses until 00:00 UTC and tries again. The
+  allowance is monthly, so add credits or enable usage-based billing in ElevenLabs, or the game keeps pausing.
+- **Cost:** about $0.08 per 1,000 characters (`eleven_multilingual_v2`), roughly $2–2.50 for a seven-inning game. It
+  counts towards `MAX_GAME_AI_USD` and `MAX_DAILY_AI_USD` like every other model call.
+
 ## Model retired or renamed
 
 Set `GEMINI_VIDEO_MODEL`, `GEMINI_TEXT_MODEL` or `GEMINI_TTS_MODEL`, add its price to `AI_PRICES_JSON` (the worker
-refuses to start while a configured model has no price, naming the model), restart the worker, and run `npm run test:live` plus
+refuses to start while a configured model has no price, naming the model; `ELEVENLABS_TTS_MODEL` too), restart the worker, and run `npm run test:live` plus
 `node scripts/feasibility.ts` on a reference film before re-enabling uploads. The same applies to `CLAUDE_SCRIPT_MODEL`
 and `CLAUDE_FALLBACK_MODEL` when Claude writes the script: both need a price, because the ledger records whichever
 one served the call.

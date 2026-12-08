@@ -1,6 +1,7 @@
 // Storage records -> HTTP shapes (api/contract.ts). States are structured values, never display strings (RB-030).
 
 import type { GameRecord } from "../db/ports.ts";
+import { boothFor } from "../domain/booth.ts";
 import { initialState } from "../domain/engine/state.ts";
 import type { CommentaryLine, GameState, Play, StageProgress } from "../domain/types.ts";
 import type { CommentaryLineDto, GameDto, PlayDto } from "./contract.ts";
@@ -16,10 +17,19 @@ export function toGameDto(g: GameRecord, progress: readonly StageProgress[]): Ga
     error: g.error,
     failedStage: g.failedStage,
     reviewItems: g.reviewItems,
+    booth: boothDto(g.setup),
     broadcast: { status: g.broadcastStatus, done: render?.done ?? 0, total: render?.total ?? 0 },
     finalScore: g.finalScore,
     aiCostUsd: Math.round(g.aiCostUsd * 10_000) / 10_000,
     createdAt: g.createdAt.toISOString(),
+  };
+}
+
+function boothDto(setup: GameRecord["setup"]): GameDto["booth"] {
+  const b = boothFor(setup);
+  return {
+    play_by_play: { displayName: b.play_by_play.displayName, roleLabel: b.play_by_play.roleLabel },
+    color: { displayName: b.color.displayName, roleLabel: b.color.roleLabel },
   };
 }
 

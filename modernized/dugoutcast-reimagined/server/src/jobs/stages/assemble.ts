@@ -6,6 +6,7 @@
 import { mkdir, rm, stat } from "node:fs/promises";
 import { createReadStream } from "node:fs";
 import { join } from "node:path";
+import { boothFor } from "../../domain/booth.ts";
 import { buildWebVtt } from "../../domain/captions.ts";
 import type { CommentaryLine } from "../../domain/types.ts";
 import { wavSamples } from "../../media/audio.ts";
@@ -65,7 +66,7 @@ export async function runAssemble(ctx: StageContext, data: GameJobData): Promise
     const m4aPath = join(dir, "commentary.m4a");
     await writeTrackWav(track, durationSec, wavPath);
     await ctx.media.encodeTrack(wavPath, m4aPath, ctx.signal);
-    const vtt = new TextEncoder().encode(buildWebVtt(voiced));
+    const vtt = new TextEncoder().encode(buildWebVtt(voiced, boothFor(game.setup)));
     await progress(repos, game.id, "assemble", 1, 2, "Mixing the commentary");
 
     const fresh = await loadGameFor(repos, game.id, ["assembling"]);

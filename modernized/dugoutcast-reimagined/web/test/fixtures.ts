@@ -96,6 +96,10 @@ export function game(patch: Partial<Game> = {}): Game {
     error: null,
     failedStage: null,
     reviewItems: [],
+    booth: {
+      play_by_play: { displayName: "Morgan Reyes", roleLabel: "Play-by-Play" },
+      color: { displayName: "Taylor Brooks", roleLabel: "Color Analyst" },
+    },
     broadcast: { status: "none" },
     createdAt: "2026-12-01T18:00:00.000Z",
     ...patch,

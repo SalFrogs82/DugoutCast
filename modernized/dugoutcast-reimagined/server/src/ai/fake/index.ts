@@ -149,6 +149,12 @@ export function createFakeVoice(): Voice & { calls: VoiceRequest[] } {
   };
 }
 
-export function createFakeAi(): AiPorts & { observer: FakeObserver } {
-  return { observer: createFakeObserver(), writer: createFakeWriter(), voice: createFakeVoice() };
+/** Fakes for every port; customVoice stands in for ElevenLabs (whether announcers are offered is config, RB-056). */
+export function createFakeAi(): AiPorts & {
+  observer: FakeObserver;
+  writer: ReturnType<typeof createFakeWriter>;
+  voice: ReturnType<typeof createFakeVoice>;
+  customVoice: ReturnType<typeof createFakeVoice>;
+} {
+  return { observer: createFakeObserver(), writer: createFakeWriter(), voice: createFakeVoice(), customVoice: createFakeVoice() };
 }

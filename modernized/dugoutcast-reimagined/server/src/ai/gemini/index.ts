@@ -27,6 +27,24 @@ export function toModelHttpError(e: unknown): unknown {
   return e;
 }
 
+/**
+ * The response schema as Gemini will serve it. Gemini rejects a schema whose array length limits produce "too many
+ * states for serving" (HTTP 400; seen on gemini-4-hydrogen with both shared schemas, 2026-12-02), so maxItems and
+ * minItems are dropped here, for Gemini only. The limits still hold: parseModelOutput checks every response against
+ * the full zod schema. Returns a copy; the shared schema is left as it is.
+ */
+export function geminiResponseSchema(schema: unknown): unknown {
+  if (Array.isArray(schema)) return schema.map(geminiResponseSchema);
+  if (schema && typeof schema === "object") {
+    return Object.fromEntries(
+      Object.entries(schema)
+        .filter(([k]) => k !== "maxItems" && k !== "minItems")
+        .map(([k, v]) => [k, geminiResponseSchema(v)]),
+    );
+  }
+  return schema;
+}
+
 function usageOf(r: { usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number } | undefined }) {
   return { tokensIn: r.usageMetadata?.promptTokenCount ?? 0, tokensOut: r.usageMetadata?.candidatesTokenCount ?? 0 };
 }
@@ -66,7 +84,7 @@ export function createGeminiObserver(cfg: GeminiConfig, ai = new GoogleGenAI({ a
           ],
           config: {
             responseMimeType: "application/json",
-            responseJsonSchema: request.responseJsonSchema,
+            responseJsonSchema: geminiResponseSchema(request.responseJsonSchema),
             mediaResolution: RESOLUTION[request.clip.mediaResolution],
             temperature: 0.2,
             abortSignal: input.signal,
@@ -98,7 +116,7 @@ export function createGeminiWriter(cfg: GeminiConfig, ai = new GoogleGenAI({ api
           contents: [{ role: "user", parts: [{ text: request.instruction }, { text: request.data }] }],
           config: {
             responseMimeType: "application/json",
-            responseJsonSchema: request.responseJsonSchema,
+            responseJsonSchema: geminiResponseSchema(request.responseJsonSchema),
             temperature: 0.8,
             abortSignal: signal,
           },

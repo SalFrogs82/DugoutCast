@@ -90,6 +90,7 @@ rules code from the plays.
 | **ScorebugReading** | What an on-screen scoreboard (e.g. a GameChanger stream overlay) showed, if one is visible | gameId, tSec, inning, half, outs, balls, strikes, scoreHome, scoreAway | none (new; used to cross-check GameState) |
 | **AnnouncerStyle** (config) | Booth persona: how the call should sound | id, name, description, pbpVoice, colorVoice, tempo, energy, guidance | CommentatorPersonality (`broadcast.ts:85-95`, `mockScenarios.ts:3-48`) |
 | **BoothTalent** (config) | The two on-air voices | role (play_by_play, color), displayName, voice | "Dan Miller" / "Jessica Vance" strings (`App.tsx:118`, `server.ts:505-534`) |
+| **Announcer** (config) | A named persona with its own ElevenLabs voice that the setup can put in either seat (RB-056) | id, displayName, description, suggestedRole; the voice ID is configuration (`ELEVENLABS_VOICES_JSON`) | none (new, owner request 2026-12-07) |
 | **CommentaryLine** | One spoken line on the timeline | id, gameId, playId?, speaker, text, startSec, endSec, energy, generation, audioAssetId, audioDurationSec | CommentaryLine (`broadcast.ts:34-46`) |
 
 Dropped from the model: TrackingKeyframe, BallPoint, PlayerBounding, PitchDetails telemetry (speed, spin, break, exit
@@ -212,6 +213,13 @@ components:
         opponentRoster: { type: array, maxItems: 40, items: { $ref: "#/components/schemas/RosterEntry" } }
         scheduledInnings: { type: integer, minimum: 1, maximum: 12, default: 7 }
         announcerStyle: { type: string, enum: [national_tv, homer_dugout, analytical_coach, retro_radio], default: national_tv }
+        voices:
+          description: "Optional announcers for the two seats (RB-056): two different ids from GET /api/announcers"
+          type: object
+          required: [play_by_play, color]
+          properties:
+            play_by_play: { type: string, enum: [ray_donnelly, gary_lindell, kelsey_ward, erin_matthews, walt_hensley, hank_purcell] }
+            color: { type: string, enum: [ray_donnelly, gary_lindell, kelsey_ward, erin_matthews, walt_hensley, hank_purcell] }
         filmStartsAt: { type: string, description: "Optional MM:SS / H:MM:SS where the first pitch happens; analysis starts here" }
         lineScore:
           description: "Optional scoring anchor from the scorebook or GameChanger (RB-031)"
@@ -245,6 +253,12 @@ components:
           type: array
           description: "Ranges that need a person's eye (RB-017, RB-031, RB-046, RB-070)"
           items: { type: object, properties: { stage: { type: string }, fromSec: { type: number }, toSec: { type: number }, reason: { type: string } } }
+        booth:
+          description: "Who calls this game: the picked announcers or the default talent (RB-056, RB-110)"
+          type: object
+          properties:
+            play_by_play: { type: object, properties: { displayName: { type: string }, roleLabel: { type: string } } }
+            color: { type: object, properties: { displayName: { type: string }, roleLabel: { type: string } } }
         broadcast:
           type: object
           properties:
@@ -390,7 +404,9 @@ paths:
   /api/games/{id}/render:
     post: { summary: Render the broadcast MP4 (film + mixed commentary; video stream copied, audio re-encoded), returns 202 }
   /api/announcers:
-    get: { summary: Announcer styles and the voice assigned to each booth role }
+    get: { summary: "Announcer styles and the voice assigned to each booth role; the announcers whose voices are set up (id, name, description, suggestedRole, sampleUrl; never a voice ID) and the preselected pair (defaultPick, null with fewer than two) (RB-056)" }
+  /api/announcers/{id}/sample:
+    get: { summary: "The announcer's sample clip, fetched from ElevenLabs by the server (the key never reaches the browser); 404 when unavailable" }
 ```
 
 ### Processing events to the browser (AsyncAPI 3 fragment)
@@ -690,6 +706,13 @@ Initial state: inning 1, top, 0 outs, 0-0 count, bases empty, score 0-0. The top
 - When captions are generated
 - Then a WebVTT file is produced with one cue per line, timestamps in `HH:MM:SS.mmm` (e.g. 3725.4 s → `01:02:05.400`), and the speaker as a voice tag (`<v Dan Miller>`).
 
+**RB-056 · server · P1 · new (owner request 2026-12-07) · Picked announcers voice and name their seats all game**
+- Given announcer voices set up on the server (`ELEVENLABS_API_KEY`, `ELEVENLABS_VOICES_JSON`) and a game whose setup picks Walt Hensley for play-by-play and Kelsey Ward for color
+- When the game is scripted, voiced and captioned
+- Then every play-by-play line is voiced in Walt Hensley's ElevenLabs voice and every color line in Kelsey Ward's (the line's energy sets the voice's intensity), and the script, the captions and the game's `booth` name them instead of the default talent.
+- The setup is refused (422) when it puts one announcer in both seats or picks one whose voice is not set up; `GET /api/announcers` lists exactly the set-up announcers, never their voice IDs, with a preselected pair.
+- If a picked voice is no longer set up when the game reaches `commentate`, the game fails with the setup message before any line is written; it never switches to another voice. Without a pick, the booth is the default talent in the style's voices (RB-050).
+
 ### F. Pipeline, errors and privacy (server)
 
 **RB-060 · server · P0 · fix BR-023 · No API key, no pretending**
@@ -835,6 +858,11 @@ Initial state: inning 1, top, 0 outs, 0-0 count, bases empty, score 0-0. The top
 - When a media request fails with 403, or a URL is within 5 minutes of its `expiresAt`
 - Then the player fetches fresh URLs from `/api/games/{id}/media/{kind}` (JSON form) and restores the position and play/pause state of both film and commentary.
 
+**RB-114 · web · P1 · new (owner request 2026-12-07) · Announcer voice picker**
+- Given announcer voices set up on the server
+- Then the setup screen offers those announcers, each with a description and a button that plays its sample clip (one clip at a time), starts with the server's preselected pair, never puts one announcer in both seats (choosing the other seat's announcer swaps the two), and saves the pair with the game; the player labels each line with the game's own booth.
+- Without such voices there is no picker and the style's voices are shown (RB-109).
+
 ### Legacy rules deliberately not carried forward
 
 | Legacy rules | Why dropped |
@@ -856,8 +884,8 @@ Initial state: inning 1, top, 0 outs, 0-0 count, bases empty, score 0-0. The top
 
 | Service | Rules |
 |---|---|
-| `server` | RB-001 – RB-005, RB-007, RB-008, RB-010 – RB-017, RB-020 – RB-031, RB-040 – RB-049, RB-050 – RB-055, RB-060 – RB-072 |
-| `web` | RB-006, RB-100 – RB-113 |
+| `server` | RB-001 – RB-005, RB-007, RB-008, RB-010 – RB-017, RB-020 – RB-031, RB-040 – RB-049, RB-050 – RB-056, RB-060 – RB-072 |
+| `web` | RB-006, RB-100 – RB-114 |
 
 ## Open questions (not blocking the build)
 

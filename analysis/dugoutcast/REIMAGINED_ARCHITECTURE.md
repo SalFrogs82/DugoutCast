@@ -363,23 +363,28 @@ else in the design changes).
   example "Bouncer to short") as an unknown name. That costs a regeneration and is deliberate (a wrong name on a
   child's highlight is worse than a retry).
 
-**Custom announcer voices: designed, not built.** Gemini's prebuilt voices stay for launch. The swap is one adapter
-behind the existing `Voice` port; nothing upstream changes. The service is ElevenLabs (voice cloning plus a
-text-to-speech API), checked when the adapter is built.
+**Picked announcer voices (built 2026-12-07, RB-056, RB-114).** The owner made six voices with ElevenLabs Voice
+Design (generated voices, not clones of real people) and chose to let the person setting up a game pick the two
+announcers, rather than tie voices to a style. Each voice is a named announcer; picking the voice picks the name, and
+the script, captions and player follow. Gemini's prebuilt voices remain the booth when no voices are set up.
 
-| Piece | Design |
+| Piece | As built |
 |---|---|
-| Settings | `VOICE_PROVIDER` = `gemini` (default) or `elevenlabs`; `ELEVENLABS_API_KEY`; `ELEVENLABS_TTS_MODEL`; `CUSTOM_VOICES_JSON` maps a style and role to a voice ID, e.g. `{"classic":{"play_by_play":"<voice id>","color":"<voice id>"}}`. Voice IDs are config, not code, like model IDs. |
-| Where the voice is chosen | `voiceFor(style, speaker)` returns the custom voice ID when the provider is `elevenlabs` and the map has one, else the Gemini voice. A missing entry falls back to the Gemini voice for that role, never to another custom voice. A game's two roles always keep their own voices all game (RB-050). |
-| Audio format | Ask for raw 16-bit mono PCM at 24 kHz and return it as `audio/L16;codec=pcm;rate=24000`. `decodeTtsAudio`, `fitLine` and the track builder then work unchanged. A different rate is rejected by the existing format check, not resampled. |
-| Delivery | Text-to-speech takes no free-text stage direction. `energy` maps to the voice settings instead: lower stability for big moments, higher for calm lines. Tempo stays in code (`speedUp`, `fitLine`), as it is for Gemini. `direction` is ignored by this adapter, and `voice.v2` records that the request changed. |
-| Cost | Priced per character, not per token. Add `charsIn` to `Usage` and `inPerKChar` to `ModelPrice`; `costUsd` adds them. The start-up price check covers the TTS model whichever provider is set. |
-| Errors and quotas | Same `ModelHttpError` mapping as the other adapters (429 with retry-after, 5xx retried, 401/403 fail fast). The character allowance of the plan works like Gemini's daily quota: the game pauses instead of retrying. |
-| Consent | Clone only voices whose owners agreed in writing to this use. Use the service's own voice verification for each clone, and keep the signed consent with the voice ID. A cloned voice never reads a name that came from the film, only names from the owner's roster (already true: slots are filled from the roster). |
-| Tests | An adapter unit test with a fake HTTP client (request shape, PCM mime type, usage in characters, error mapping); one opt-in live test like the Gemini and Claude ones; the pipeline acceptance suite stays on the fake voice. |
+| Catalog | `server/src/domain/booth.ts`: six announcers (id, display name, description, suggested seat) and the default pair (Ray Donnelly, Erin Matthews). Names are invented personas and product content, so they live in code; the owner can rename them there. |
+| Settings | `ELEVENLABS_API_KEY`; `ELEVENLABS_TTS_MODEL` (default `eleven_multilingual_v2`); `ELEVENLABS_VOICES_JSON` maps an announcer id to an ElevenLabs voice ID. Voice IDs are config, like model IDs. Announcers are offered only when the key and a voice are both set (with `AI_PROVIDER=fake`, the map alone, for tests). There is no `VOICE_PROVIDER` switch: the choice is per game. |
+| The game's booth | `GameSetup.voices` = `{ play_by_play, color }`, two different announcer ids, stored in the setup jsonb (no migration). `boothFor(setup)` gives each seat a display name, role label and voice: the picked announcer's ElevenLabs voice, or without a pick the default talent in the style's Gemini voice. The script prompt, the name check's allow-list, the WebVTT voice tags and `Game.booth` all read it. |
+| Validation | The API refuses (422) a pick of one announcer twice or of one whose voice is not configured, on create and on a patch that changes `voices`. `GET /api/announcers` returns the configured announcers (never voice IDs) and the preselected pair. |
+| No silent fallback | `commentate` checks both seats before writing anything; a picked voice that is no longer configured throws `VoiceNotConfiguredError`, which fails the game with `AI_MISCONFIGURED_MESSAGE` and alerts (same path as an unpriced model). A line is never voiced by someone else. |
+| Adapter | `server/src/ai/elevenlabs/index.ts` behind the existing `Voice` port, wired as `AiPorts.customVoice` next to the Gemini voice; `commentate` picks the port per seat. It asks for `output_format=pcm_24000` and returns `audio/L16;codec=pcm;rate=24000`, so `decodeTtsAudio`, `fitLine` and the track builder are unchanged (checked live 2026-12-07). |
+| Delivery | TTS takes no stage direction, so `voice.v1` gained `intensity` = line energy × style energy (0–1): stability = 0.7 − 0.4·i, style = 0.4·i, similarity boost 0.75, speaker boost on. Tempo stays in code. The Gemini adapter ignores `intensity`. |
+| Cost | Per character: `ModelPrice.inPerKChar`, `Usage.charsIn`; `eleven_multilingual_v2` is $0.08 per 1,000 characters on every plan (checked 2026-12-07). The worker refuses to start while the configured ElevenLabs model has no price. A seven-inning game is roughly 25,000–30,000 characters, about $2–2.50. |
+| Errors and quotas | Same `ModelHttpError` mapping as the other adapters: 429 with retry-after and 5xx retried, other 4xx fail the line. `quota_exceeded` is treated as a daily quota: the game pauses until 00:00 UTC. The ElevenLabs allowance is monthly, so a paused game keeps pausing until credits are added. These error shapes were not verified against a real refusal. |
+| Sample clips | `GET /api/announcers/{id}/sample` fetches the voice's `preview_url` from the ElevenLabs API, only from `storage.googleapis.com` or `*.elevenlabs.io` over https, never sending the key to that host, and keeps it in memory per process. |
+| Web | `web/src/components/VoicePicker.tsx` on the new-game screen: a select per seat (choosing the other seat's announcer swaps them), and a list with each announcer's description and a play button. The style's own voices are hidden while announcers are picked; captions use `Game.booth`. |
+| Tests | Adapter unit tests with a fake fetch; config and booth unit tests; RB-056 acceptance tests through the pipeline on fakes; RB-114 web acceptance tests; one opt-in live test (`test/live/elevenlabs.test.ts`). |
 
-The order of work, when the voices exist: record and verify the two clones, add the price fields (TDD), then the
-adapter and the setting, then one real game voiced both ways and compared by ear.
+Not built: changing a game's announcers after it is voiced (that is RB-049's restyle, still pending), and a picker on
+the game page.
 
 ## web: internal design
 

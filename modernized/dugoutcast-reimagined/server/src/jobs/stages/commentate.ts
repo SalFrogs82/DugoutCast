@@ -13,8 +13,10 @@ import { join } from "node:path";
 import { BudgetExceededError } from "../../ai/guard.ts";
 import { buildScriptRequest, SCRIPT_PROMPT_VERSION, type PlayBudget, type ScriptRequest } from "../../ai/prompts/script.v1.ts";
 import { buildVoiceRequest, VOICE_PROMPT_VERSION } from "../../ai/prompts/voice.v1.ts";
+import { VoiceNotConfiguredError, type Voice } from "../../ai/ports.ts";
 import { DailyQuotaError, publicMessage } from "../../ai/retry.ts";
 import { parseModelOutput, scriptSchema } from "../../ai/schemas.ts";
+import { boothFor, type Booth } from "../../domain/booth.ts";
 import { ATTEMPT_BUDGETS, UnknownPriceError } from "../../domain/cost.ts";
 import { groupHalfInnings, type HalfInning } from "../../domain/engine/replay.ts";
 import { cutToFit, maxWords, wordCount } from "../../domain/script/budget.ts";
@@ -56,7 +58,7 @@ class StopStage extends Error {
 }
 
 function stopOn(e: unknown): void {
-  if (e instanceof UnknownPriceError) throw e; // configuration error: fail the job, never loop
+  if (e instanceof UnknownPriceError || e instanceof VoiceNotConfiguredError) throw e; // configuration error: fail the job, never loop
   if (e instanceof DailyQuotaError) throw new StopStage(e);
   if (e instanceof BudgetExceededError && e.reason !== "attempt_budget") throw new StopStage(e);
 }
@@ -82,6 +84,7 @@ interface Draft {
 export interface HalfPlan {
   setup: GameSetup;
   style: AnnouncerStyle;
+  booth: Booth;
   half: HalfInning;
   allPlays: readonly Play[];
   halves: readonly HalfInning[];
@@ -138,12 +141,13 @@ function leadoffPlays(callable: readonly Play[]): Set<string> {
 export function planHalfInnings(setup: GameSetup, plays: readonly Play[], filmEndSec: number): HalfPlan[] {
   const halves = groupHalfInnings(plays);
   const style = styleById(setup.announcerStyle);
+  const booth = boothFor(setup);
   const nextPlaySec = nextPlayTimes(plays.filter(isCallable), filmEndSec);
   const allow = buildAllowList(setup);
   const byId = new Map(plays.map((p) => [p.id, p]));
   return halves.map((half) => {
     const callable = half.playIds.map((id) => byId.get(id)!).filter(isCallable);
-    return { setup, style, half, allPlays: plays, halves, callable, budgets: playBudgets(callable, nextPlaySec, style.tempo), nextPlaySec, allow };
+    return { setup, style, booth, half, allPlays: plays, halves, callable, budgets: playBudgets(callable, nextPlaySec, style.tempo), nextPlaySec, allow };
   });
 }
 
@@ -151,6 +155,7 @@ export function scriptRequestFor(plan: HalfPlan, rewrite?: Parameters<typeof bui
   return buildScriptRequest({
     setup: plan.setup,
     style: plan.style,
+    booth: plan.booth,
     half: plan.half,
     plays: plan.callable,
     budgets: plan.budgets,
@@ -264,17 +269,28 @@ async function rewriteLine(inp: HalfInputs, d: Draft, limit: number): Promise<vo
   if (wordCount(d.text) > limit) d.text = cutToFit(d.text, limit).text;
 }
 
+/** The port and provider voice for a seat: the style's Gemini voice, or a picked announcer's ElevenLabs voice (RB-056).
+ *  A picked announcer whose voice is not set up is a configuration error: never another voice in their seat. */
+function seatVoice(ctx: StageContext, booth: Booth, speaker: Speaker): { voice: Voice; voiceName: string | undefined } {
+  const seat = booth[speaker].voice;
+  if (seat.provider === "gemini") return { voice: ctx.ai.voice, voiceName: undefined };
+  const voiceId = ctx.config.ai.elevenlabs?.voices[seat.announcer];
+  if (!voiceId || !ctx.ai.customVoice) throw new VoiceNotConfiguredError(seat.announcer);
+  return { voice: ctx.ai.customVoice, voiceName: voiceId };
+}
+
 /** Voices one line within its budget (RB-050, RB-051). False when no usable audio came back. */
 async function voiceLine(inp: HalfInputs, d: Draft): Promise<boolean> {
   const { ctx, game, style } = inp;
-  const request = buildVoiceRequest({ text: d.text, speaker: d.speaker, energy: d.energy, style });
+  const { voice, voiceName } = seatVoice(ctx, inp.booth, d.speaker);
+  const request = buildVoiceRequest({ text: d.text, speaker: d.speaker, energy: d.energy, style, voiceName });
   while (d.voiceCalls < ATTEMPT_BUDGETS.line) {
     d.voiceCalls++;
     d.calls++;
     try {
       const call = await ctx.guard.call(
-        { gameId: game.id, stage: "commentate", unit: { kind: "line", key: d.unitKey }, model: ctx.ai.voice.model, promptVersion: VOICE_PROMPT_VERSION, signal: ctx.signal },
-        (signal) => ctx.ai.voice.synthesize({ request, signal }),
+        { gameId: game.id, stage: "commentate", unit: { kind: "line", key: d.unitKey }, model: voice.model, promptVersion: VOICE_PROMPT_VERSION, signal: ctx.signal },
+        (signal) => voice.synthesize({ request, signal }),
       );
       const decoded = decodeTtsAudio(call.output.audio, call.output.mimeType);
       if (decoded.channels !== 1 || decoded.sampleRate !== TRACK_SAMPLE_RATE) throw new UnsupportedAudioError(`${call.output.mimeType} (expected mono ${TRACK_SAMPLE_RATE} Hz)`);
@@ -403,6 +419,11 @@ export async function runCommentate(ctx: StageContext, data: GameJobData): Promi
   const game = await loadGameFor(repos, data.gameId, ["commentating"]);
   if (!game) return;
   if (game.pausedUntil && game.pausedUntil.getTime() > ctx.now().getTime()) return;
+
+  // Before any model is paid for: both seats must be voiceable as picked (RB-056).
+  const booth = boothFor(game.setup);
+  seatVoice(ctx, booth, "play_by_play");
+  seatVoice(ctx, booth, "color");
 
   const plays = await repos.listPlays(game.id);
   const filmEnd = game.durationSec ?? Math.max(0, ...plays.map((p) => p.tEndSec));

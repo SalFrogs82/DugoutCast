@@ -7,6 +7,8 @@ export interface ModelPrice {
   outPerMTok: number;
   /** USD per second of generated audio, for TTS models priced that way. */
   audioOutPerSec?: number | undefined;
+  /** USD per 1,000 characters of input text, for TTS priced per character (ElevenLabs). */
+  inPerKChar?: number | undefined;
 }
 
 export type PriceTable = Record<string, ModelPrice>;
@@ -15,6 +17,8 @@ export interface Usage {
   tokensIn: number;
   tokensOut: number;
   audioSec?: number | undefined;
+  /** Characters of text sent, for TTS priced per character. */
+  charsIn?: number | undefined;
 }
 
 export const FAKE_MODEL = "fake";
@@ -42,7 +46,8 @@ export function costUsd(model: string, usage: Usage, prices: PriceTable): number
   const usd =
     (usage.tokensIn / 1_000_000) * p.inPerMTok +
     (usage.tokensOut / 1_000_000) * p.outPerMTok +
-    (usage.audioSec ?? 0) * (p.audioOutPerSec ?? 0);
+    (usage.audioSec ?? 0) * (p.audioOutPerSec ?? 0) +
+    ((usage.charsIn ?? 0) / 1000) * (p.inPerKChar ?? 0);
   return Math.round(usd * 1_000_000) / 1_000_000;
 }
 

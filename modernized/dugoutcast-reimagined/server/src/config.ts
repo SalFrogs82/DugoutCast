@@ -4,6 +4,7 @@
 
 import { z } from "zod";
 import { hasPrice, type PriceTable } from "./domain/cost.ts";
+import { ANNOUNCER_IDS, type AnnouncerId } from "./domain/types.ts";
 
 export type Role = "api" | "worker" | "dev";
 
@@ -28,8 +29,13 @@ const csv = z
 
 const priceSchema = z.record(
   z.string(),
-  z.object({ inPerMTok: z.number().min(0), outPerMTok: z.number().min(0), audioOutPerSec: z.number().min(0).optional() }).strict(),
+  z
+    .object({ inPerMTok: z.number().min(0), outPerMTok: z.number().min(0), audioOutPerSec: z.number().min(0).optional(), inPerKChar: z.number().min(0).optional() })
+    .strict(),
 );
+
+/** ELEVENLABS_VOICES_JSON: announcer id (domain/booth.ts) -> ElevenLabs voice ID. */
+const voicesSchema = z.partialRecord(z.enum(ANNOUNCER_IDS), z.string().regex(/^[A-Za-z0-9]{8,64}$/, "an ElevenLabs voice ID")).default({});
 
 const envSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
@@ -60,6 +66,10 @@ const envSchema = z.object({
   /** Serves a request the main model declines (server-side refusal fallback); needs a price too. */
   CLAUDE_FALLBACK_MODEL: z.string().default("claude-opus-4-8"),
   CLAUDE_EFFORT: z.enum(["low", "medium", "high", "xhigh", "max"]).default("medium"),
+  /** Picked announcers' voices (RB-056). Offered only when the voices map is set (and the key, unless AI is fake). */
+  ELEVENLABS_API_KEY: z.string().optional(),
+  ELEVENLABS_TTS_MODEL: z.string().default("eleven_multilingual_v2"),
+  ELEVENLABS_VOICES_JSON: z.string().default("{}"),
   AI_PRICES_JSON: z.string().default("{}"),
   MAX_GAME_AI_USD: z.coerce.number().positive().default(5),
   MAX_DAILY_AI_USD: z.coerce.number().positive().default(50),
@@ -108,6 +118,8 @@ export interface Config {
     scriptProvider: "gemini" | "claude";
     /** Set when ANTHROPIC_API_KEY is: the writer when SCRIPT_PROVIDER=claude, and scripts/compare-writers.ts. */
     claude: { apiKey: string; model: string; fallbackModel: string; effort: "low" | "medium" | "high" | "xhigh" | "max" } | null;
+    /** Set when announcers can be picked: voices are mapped and (unless AI is fake) ELEVENLABS_API_KEY is set. */
+    elevenlabs: { apiKey: string | null; model: string; voices: Partial<Record<AnnouncerId, string>> } | null;
     prices: PriceTable;
     maxGameUsd: number;
     maxDailyUsd: number;
@@ -172,6 +184,19 @@ export function loadConfig(source: Record<string, string | undefined>, role: Rol
       throw new ConfigError(`AI_PRICES_JSON has no price for model(s): ${unpriced.join(", ")}`, ["AI_PRICES_JSON"]);
     }
   }
+  let voices: Partial<Record<AnnouncerId, string>>;
+  try {
+    voices = voicesSchema.parse(JSON.parse(e.ELEVENLABS_VOICES_JSON));
+  } catch {
+    throw new ConfigError(`ELEVENLABS_VOICES_JSON must map announcer ids (${ANNOUNCER_IDS.join(", ")}) to ElevenLabs voice IDs`, ["ELEVENLABS_VOICES_JSON"]);
+  }
+  const elevenlabs =
+    Object.keys(voices).length > 0 && (e.AI_PROVIDER === "fake" || Boolean(e.ELEVENLABS_API_KEY))
+      ? { apiKey: e.ELEVENLABS_API_KEY ?? null, model: e.ELEVENLABS_TTS_MODEL, voices }
+      : null;
+  if (elevenlabs && e.AI_PROVIDER !== "fake" && (role === "worker" || role === "dev") && !hasPrice(e.ELEVENLABS_TTS_MODEL, prices)) {
+    throw new ConfigError(`AI_PRICES_JSON has no price for model(s): ${e.ELEVENLABS_TTS_MODEL}`, ["AI_PRICES_JSON"]);
+  }
   if (e.ANALYSIS_OVERLAP_SEC >= e.ANALYSIS_WINDOW_SEC) {
     throw new ConfigError("ANALYSIS_OVERLAP_SEC must be smaller than ANALYSIS_WINDOW_SEC", ["ANALYSIS_OVERLAP_SEC"]);
   }
@@ -210,6 +235,7 @@ export function loadConfig(source: Record<string, string | undefined>, role: Rol
         e.ANTHROPIC_API_KEY
           ? { apiKey: e.ANTHROPIC_API_KEY, model: e.CLAUDE_SCRIPT_MODEL, fallbackModel: e.CLAUDE_FALLBACK_MODEL, effort: e.CLAUDE_EFFORT }
           : null,
+      elevenlabs,
       prices,
       maxGameUsd: e.MAX_GAME_AI_USD,
       maxDailyUsd: e.MAX_DAILY_AI_USD,

@@ -4,6 +4,7 @@
 
 import { z } from "zod";
 import {
+  ANNOUNCER_IDS,
   ANNOUNCER_STYLE_IDS,
   BROADCAST_STATUSES,
   GAME_STATUSES,
@@ -45,6 +46,12 @@ export const GameSetupSchema = z
     opponentRoster: z.array(RosterEntrySchema).max(40).default([]).refine(rosterUnique, "jersey numbers must be unique"),
     scheduledInnings: z.number().int().min(1).max(12).default(7),
     announcerStyle: z.enum(ANNOUNCER_STYLE_IDS).default("national_tv"),
+    // RB-056: the announcers in the two seats; the routes also check both voices are set up on this server.
+    voices: z
+      .object({ play_by_play: z.enum(ANNOUNCER_IDS), color: z.enum(ANNOUNCER_IDS) })
+      .strict()
+      .refine((v) => v.play_by_play !== v.color, "pick two different announcers")
+      .optional(),
     filmStartsAt: z
       .string()
       .trim()
@@ -64,6 +71,19 @@ export const StageProgressSchema = z.object({ stage: z.string(), done: z.number(
 
 export const ReviewItemSchema = z.object({ stage: z.string(), fromSec: z.number(), toSec: z.number(), reason: z.string() });
 
+const BoothSeatSchema = z.object({ displayName: z.string(), roleLabel: z.string() });
+/** Who calls this game (RB-056, RB-110): the picked announcers, or the default booth. */
+export const BoothSchema = z.object({ play_by_play: BoothSeatSchema, color: BoothSeatSchema });
+
+export const AnnouncerSchema = z.object({
+  id: z.enum(ANNOUNCER_IDS),
+  name: z.string(),
+  description: z.string(),
+  suggestedRole: z.enum(SPEAKERS),
+  /** The voice's sample clip, served by this API; null when it cannot be fetched. */
+  sampleUrl: z.string().nullable(),
+});
+
 export const GameSchema = z.object({
   id: z.uuid(),
   setup: GameSetupSchema,
@@ -73,6 +93,7 @@ export const GameSchema = z.object({
   error: z.string().nullable(),
   failedStage: z.string().nullable(),
   reviewItems: z.array(ReviewItemSchema),
+  booth: BoothSchema,
   broadcast: z.object({ status: z.enum(BROADCAST_STATUSES), done: z.number().int(), total: z.number().int() }),
   finalScore: ScoreSchema.nullable(),
   aiCostUsd: z.number(),

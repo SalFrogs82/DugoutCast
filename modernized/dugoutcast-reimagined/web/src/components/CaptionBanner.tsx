@@ -2,12 +2,20 @@
 // be turned off, and the ON AIR badge shows only while playing. Names come from the booth talent, never from the
 // voice id or the style title.
 
-import type { BoothRole, BoothTalent, CommentaryLine } from "../api/types.ts";
+import type { Booth, BoothRole, BoothTalent, CommentaryLine } from "../api/types.ts";
 
 export const ROLE_LABEL: Readonly<Record<BoothRole, string>> = {
   play_by_play: "Play-by-Play",
   color: "Color Analyst",
 };
+
+/** The game's own booth (RB-056: the picked announcers' names) as the talent list the player shows. */
+export function talentOf(booth: Booth): BoothTalent[] {
+  return [
+    { role: "play_by_play", displayName: booth.play_by_play.displayName },
+    { role: "color", displayName: booth.color.displayName },
+  ];
+}
 
 export function speakerLabel(speaker: BoothRole, talent: readonly BoothTalent[]): string {
   const name = talent.find((t) => t.role === speaker)?.displayName;

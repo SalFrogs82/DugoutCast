@@ -25,6 +25,16 @@ export const ANNOUNCER_STYLE_IDS = ["national_tv", "homer_dugout", "analytical_c
 export type AnnouncerStyleId = (typeof ANNOUNCER_STYLE_IDS)[number];
 export const DEFAULT_ANNOUNCER_STYLE: AnnouncerStyleId = "national_tv";
 
+/** Announcers the setup can put in the booth's two seats (RB-056); which ones are offered comes from GET /api/announcers. */
+export const ANNOUNCER_IDS = ["ray_donnelly", "gary_lindell", "kelsey_ward", "erin_matthews", "walt_hensley", "hank_purcell"] as const;
+export type AnnouncerId = (typeof ANNOUNCER_IDS)[number];
+
+/** The announcer in each seat; two different announcers. */
+export interface AnnouncerPick {
+  play_by_play: AnnouncerId;
+  color: AnnouncerId;
+}
+
 export interface Score {
   home: number;
   away: number;
@@ -45,6 +55,8 @@ export interface GameSetup {
   opponentRoster?: RosterEntry[];
   scheduledInnings?: number;
   announcerStyle?: AnnouncerStyleId;
+  /** The picked announcers (RB-056); absent: the default booth in the style's voices. */
+  voices?: AnnouncerPick;
   /** MM:SS or H:MM:SS where the first pitch happens; analysis starts here. */
   filmStartsAt?: string;
   lineScore?: LineScore;
@@ -117,6 +129,8 @@ export interface Game {
   error: string | null;
   failedStage: string | null;
   reviewItems: ReviewItem[];
+  /** Who calls this game: the picked announcers or the default booth (RB-056, RB-110). */
+  booth: Booth;
   broadcast: BroadcastProgress;
   finalScore?: Score;
   aiCostUsd?: number;
@@ -252,10 +266,28 @@ export interface BoothTalent {
   displayName: string;
 }
 
+/** A game's booth as GET /api/games/{id} reports it. */
+export type Booth = Record<BoothRole, { displayName: string; roleLabel: string }>;
+
+/** An announcer whose voice is set up on the server (RB-056). */
+export interface Announcer {
+  id: AnnouncerId;
+  name: string;
+  description: string;
+  /** The seat the voice was made for; either seat is allowed. */
+  suggestedRole: BoothRole;
+  /** Same-origin path of the voice's sample clip, or null when the server cannot fetch one. */
+  sampleUrl: string | null;
+}
+
 /** ASSUMPTION: response shape of GET /api/announcers. */
 export interface AnnouncersResponse {
   styles: AnnouncerStyle[];
   talent: BoothTalent[];
+  /** Empty when no announcer voices are set up: the booth is then the default talent. */
+  announcers: Announcer[];
+  /** The pair to preselect; null with fewer than two announcers. */
+  defaultPick: AnnouncerPick | null;
 }
 
 // ---------------------------------------------------------------------------------------------------------------

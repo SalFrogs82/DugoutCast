@@ -3,8 +3,10 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { fakePcm } from "../../src/ai/fake/index.ts";
+import { createFakeAi, fakePcm } from "../../src/ai/fake/index.ts";
 import { buildVoiceRequest } from "../../src/ai/prompts/voice.v1.ts";
+import { AI_MISCONFIGURED_MESSAGE } from "../../src/ai/retry.ts";
+import { boothFor } from "../../src/domain/booth.ts";
 import { buildWebVtt, formatVttTime } from "../../src/domain/captions.ts";
 import { STYLES, voiceFor } from "../../src/domain/styles.ts";
 import { ANNOUNCER_STYLE_IDS } from "../../src/domain/types.ts";
@@ -13,7 +15,7 @@ import { duckRegions, duckSchedule, renderBroadcast } from "../../src/media/rend
 import { encodeTrack, TRACK_SAMPLE_RATE, writeTrackWav } from "../../src/media/track.ts";
 import { QUEUES } from "../../src/jobs/queue.ts";
 import { tempDir } from "../support/env.ts";
-import { createHarness } from "../support/harness.ts";
+import { createHarness, SETUP, USER_A } from "../support/harness.ts";
 import { fakeMedia } from "../support/media.ts";
 import { ffprobeJson, makeFilm, meanVolumeDb } from "../support/films.ts";
 
@@ -38,6 +40,107 @@ describe("E. Voice and render", () => {
       expect(voiceFor(s, "play_by_play")).toBe(s.pbpVoice);
       expect(voiceFor(s, "color")).toBe(s.colorVoice);
       expect(s.pbpVoice).not.toBe(s.colorVoice);
+    }
+  });
+
+  it("RB-056 a picked announcer's seat uses that announcer's ElevenLabs voice for every line; an unpicked booth keeps the style's Gemini voices", () => {
+    const style = STYLES.national_tv;
+    const picked = boothFor({ announcerStyle: "national_tv", voices: { play_by_play: "walt_hensley", color: "kelsey_ward" } });
+    expect([picked.play_by_play.displayName, picked.color.displayName]).toEqual(["Walt Hensley", "Kelsey Ward"]);
+    expect(picked.play_by_play.voice).toEqual({ provider: "elevenlabs", announcer: "walt_hensley" });
+    const ids = { walt_hensley: "WaltVoiceId0001", kelsey_ward: "KelseyVoiceId001" } as const;
+    const pbp = [0.2, 1].map((energy) => buildVoiceRequest({ text: "Here it comes.", speaker: "play_by_play", energy, style, voiceName: ids.walt_hensley }));
+    const color = [0.2, 0.9].map((energy) => buildVoiceRequest({ text: "Great read.", speaker: "color", energy, style, voiceName: ids.kelsey_ward }));
+    expect(pbp.map((r) => r.voiceName)).toEqual(["WaltVoiceId0001", "WaltVoiceId0001"]);
+    expect(color.map((r) => r.voiceName)).toEqual(["KelseyVoiceId001", "KelseyVoiceId001"]);
+    expect(pbp[1]!.intensity).toBeGreaterThan(pbp[0]!.intensity);
+
+    const plain = boothFor({ announcerStyle: "national_tv" });
+    expect([plain.play_by_play.displayName, plain.color.displayName]).toEqual(["Dan Miller", "Jessica Vance"]);
+    expect(plain.play_by_play.voice).toEqual({ provider: "gemini", name: "Puck" });
+    expect(plain.color.voice).toEqual({ provider: "gemini", name: "Kore" });
+  });
+
+  it("RB-056 a game with picked announcers is voiced only in their voices, and its script, captions and booth carry their names", async () => {
+    const media = fakeMedia(35);
+    const env = { ANALYSIS_WINDOW_SEC: "20", ANALYSIS_OVERLAP_SEC: "5", ELEVENLABS_VOICES_JSON: JSON.stringify({ walt_hensley: "WaltVoiceId0001", kelsey_ward: "KelseyVoiceId001" }) };
+    const ai = createFakeAi();
+    const h = await createHarness({ env, media, ai });
+    try {
+      const id = await h.createGame(USER_A, { voices: { play_by_play: "walt_hensley", color: "kelsey_ward" } });
+      await h.attachFilm(id);
+      const { errors } = await h.drain({ only: [QUEUES.ingest, QUEUES.playback, QUEUES.analyze, QUEUES.score, QUEUES.commentate, QUEUES.assemble] });
+      expect(errors).toEqual([]);
+      expect(ai.voice.calls).toEqual([]);
+      expect(ai.customVoice.calls.length).toBeGreaterThan(0);
+      for (const c of ai.customVoice.calls) expect(c.voiceName).toBe(c.speaker === "play_by_play" ? "WaltVoiceId0001" : "KelseyVoiceId001");
+      expect(ai.writer.calls[0]!.instruction).toContain("Walt Hensley calls play-by-play");
+      expect(ai.writer.calls[0]!.instruction).toContain("Kelsey Ward is the color analyst");
+      const captions = await h.repos.getMedia(id, "captions");
+      const vtt = await readFile(await h.storage.readableLocation(captions!.storageKey), "utf8");
+      expect(vtt).toContain("<v Walt Hensley>");
+      expect(vtt).not.toContain("Dan Miller");
+      const game = (await h.request("GET", `/api/games/${id}`)).json();
+      expect(game.booth).toEqual({
+        play_by_play: { displayName: "Walt Hensley", roleLabel: "Play-by-Play" },
+        color: { displayName: "Kelsey Ward", roleLabel: "Color Analyst" },
+      });
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("RB-056 the setup takes only announcers whose voices are set up, and two different ones; the list offers exactly those with a preselected pair", async () => {
+    const off = await createHarness();
+    try {
+      const res = await off.request("POST", "/api/games", { body: { ...SETUP, voices: { play_by_play: "ray_donnelly", color: "erin_matthews" } } });
+      expect(res.statusCode).toBe(422);
+      expect((await off.request("GET", "/api/announcers")).json()).toMatchObject({ announcers: [], defaultPick: null });
+    } finally {
+      await off.close();
+    }
+    const env = { ELEVENLABS_VOICES_JSON: JSON.stringify({ ray_donnelly: "RayVoiceId00001", erin_matthews: "ErinVoiceId0001", hank_purcell: "HankVoiceId0001" }) };
+    const h = await createHarness({ env });
+    try {
+      const list = (await h.request("GET", "/api/announcers")).json();
+      expect(list.announcers.map((a: { id: string; name: string }) => [a.id, a.name])).toEqual([
+        ["ray_donnelly", "Ray Donnelly"],
+        ["erin_matthews", "Erin Matthews"],
+        ["hank_purcell", "Hank Purcell"],
+      ]);
+      expect(list.announcers[0]).toMatchObject({ suggestedRole: "play_by_play", description: expect.any(String) });
+      expect(JSON.stringify(list)).not.toContain("RayVoiceId00001");
+      expect(list.defaultPick).toEqual({ play_by_play: "ray_donnelly", color: "erin_matthews" });
+
+      const same = await h.request("POST", "/api/games", { body: { ...SETUP, voices: { play_by_play: "ray_donnelly", color: "ray_donnelly" } } });
+      expect(same.statusCode).toBe(422);
+      const notSetUp = await h.request("POST", "/api/games", { body: { ...SETUP, voices: { play_by_play: "ray_donnelly", color: "kelsey_ward" } } });
+      expect(notSetUp.statusCode).toBe(422);
+      const ok = await h.request("POST", "/api/games", { body: { ...SETUP, voices: { play_by_play: "hank_purcell", color: "erin_matthews" } } });
+      expect(ok.statusCode).toBe(201);
+      expect(ok.json().booth.play_by_play.displayName).toBe("Hank Purcell");
+      const patched = await h.request("PATCH", `/api/games/${ok.json().id}`, { body: { voices: { play_by_play: "walt_hensley", color: "erin_matthews" } } });
+      expect(patched.statusCode).toBe(422);
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("RB-056 if a picked announcer's voice is no longer set up when lines are voiced, the game fails with the setup message instead of switching voices", async () => {
+    const ai = createFakeAi();
+    const h = await createHarness({ env: { ANALYSIS_WINDOW_SEC: "20", ANALYSIS_OVERLAP_SEC: "5" }, media: fakeMedia(35), ai });
+    try {
+      const g = await h.repos.createGame(USER_A.userId, { ...SETUP, voices: { play_by_play: "ray_donnelly", color: "erin_matthews" } });
+      await h.attachFilm(g.id);
+      await h.drain();
+      const after = (await h.repos.getGameById(g.id))!;
+      expect(after.status).toBe("failed");
+      expect(after.failedStage).toBe("commentate");
+      expect(after.error).toBe(AI_MISCONFIGURED_MESSAGE);
+      expect(ai.voice.calls).toEqual([]);
+      expect(ai.customVoice.calls).toEqual([]);
+    } finally {
+      await h.close();
     }
   });
 

@@ -8,11 +8,22 @@ import { QUEUES } from "../../jobs/queue.ts";
 import { deleteGameAndEnqueue } from "../../jobs/stages/delete-game.ts";
 import { GameSetupPatchSchema, GameSetupSchema } from "../contract.ts";
 import { toGameDto } from "../dto.ts";
-import { conflict, notFound, parseOr422, unavailable } from "../errors.ts";
+import { conflict, notFound, parseOr422, unavailable, unprocessable } from "../errors.ts";
 import { streamGameEvents } from "../sse.ts";
 import { ownedGame, requireUser, type IdParams, type RouteDeps } from "./context.ts";
 
 export const AI_UNCONFIGURED_MESSAGE = "Game processing is not available: the AI service is not configured on this server.";
+
+/** RB-056: a picked announcer must have a voice set up on this server (the list in GET /api/announcers). */
+function requireVoicesSetUp(deps: RouteDeps, voices: GameSetup["voices"]): void {
+  if (!voices) return;
+  const configured = deps.config.ai.elevenlabs?.voices ?? {};
+  const fields: Record<string, string> = {};
+  for (const role of ["play_by_play", "color"] as const) {
+    if (!configured[voices[role]]) fields[`voices.${role}`] = "this announcer's voice is not available";
+  }
+  if (Object.keys(fields).length) throw unprocessable("Some fields are not valid", fields);
+}
 
 export async function registerGameRoutes(app: FastifyInstance, deps: RouteDeps): Promise<void> {
   const dto = async (id: string) => {
@@ -25,6 +36,7 @@ export async function registerGameRoutes(app: FastifyInstance, deps: RouteDeps):
     const user = await requireUser(deps, req);
     if (!deps.config.ai.configured) throw unavailable(AI_UNCONFIGURED_MESSAGE); // RB-060
     const setup = parseOr422(GameSetupSchema, req.body) as GameSetup;
+    requireVoicesSetUp(deps, setup.voices);
     const g = await deps.repos.createGame(user.userId, setup);
     return reply.code(201).send(toGameDto(g, []));
   });
@@ -46,6 +58,7 @@ export async function registerGameRoutes(app: FastifyInstance, deps: RouteDeps):
     const g = await ownedGame(deps, user, req.params.id);
     const patch = parseOr422(GameSetupPatchSchema, req.body ?? {});
     const merged = parseOr422(GameSetupSchema, { ...g.setup, ...patch }) as GameSetup;
+    if ("voices" in patch) requireVoicesSetUp(deps, merged.voices);
     const updated = await deps.repos.updateSetup(user.userId, g.id, merged);
     if (!updated) throw notFound();
     return toGameDto(updated, await deps.repos.listProgress(g.id));
