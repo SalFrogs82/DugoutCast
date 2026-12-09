@@ -17,6 +17,8 @@ export interface PlayResult {
   runsScored: number;
   /** How the plate appearance ended on this play, if it did. */
   paOutcome: Outcome | null;
+  /** A reported runner moved from a base the engine had empty (RB-033 lists these for review). */
+  movedFromEmptyBase?: boolean;
 }
 
 export interface ApplyOptions {
@@ -67,6 +69,8 @@ export interface MoveResult {
   runs: number;
   outs: number;
   inconsistent: boolean;
+  /** Reported moves whose runner started on a base the engine had empty (skipped; RB-028, RB-033). */
+  fromEmptyBase?: number;
 }
 
 /** Walk / hit-by-pitch: the batter takes first and only forced runners advance (RB-020, RB-023). */
@@ -91,6 +95,7 @@ export function applyMoves(bases: Bases, moves: readonly RunnerMove[], batterId:
   const occupant: (string | null)[] = [batterId, bases.first, bases.second, bases.third];
   const byOrigin = new Map<number, number>();
   let inconsistent = false;
+  let fromEmptyBase = 0;
 
   for (const m of moves) {
     const o = ORIGIN_INDEX[m.from];
@@ -100,6 +105,7 @@ export function applyMoves(bases: Bases, moves: readonly RunnerMove[], batterId:
     }
     if (o > 0 && occupant[o] === null) {
       inconsistent = true;
+      fromEmptyBase += 1;
       continue;
     }
     const d = DEST_INDEX[m.to];
@@ -156,7 +162,7 @@ export function applyMoves(bases: Bases, moves: readonly RunnerMove[], batterId:
     }
   }
 
-  return { bases: { first: result[1] ?? null, second: result[2] ?? null, third: result[3] ?? null }, runs, outs, inconsistent };
+  return { bases: { first: result[1] ?? null, second: result[2] ?? null, third: result[3] ?? null }, runs, outs, inconsistent, fromEmptyBase };
 }
 
 /** Where the batter ends up by default for a batted-ball outcome. */
@@ -405,6 +411,7 @@ export function applyPlay(before: GameState, play: PlayInput, ctx: EngineContext
   }
 
   if (moved.inconsistent) flags.add("inconsistent");
+  const movedFromEmptyBase = (moved.fromEmptyBase ?? 0) > 0;
   const side = battingSide(s.half);
 
   if (s.outs + outs >= 3) {
@@ -424,6 +431,7 @@ export function applyPlay(before: GameState, play: PlayInput, ctx: EngineContext
       gameEnded: Boolean(next.final),
       runsScored: credited,
       paOutcome: pa,
+      movedFromEmptyBase,
     };
   }
 
@@ -438,9 +446,9 @@ export function applyPlay(before: GameState, play: PlayInput, ctx: EngineContext
     let end = cloneState(s);
     if (options.onHalfEnd) end = options.onHalfEnd(end, "walk_off");
     end.final = true;
-    return { state: end, flags: [...flags], halfEnded: true, gameEnded: true, runsScored: runs, paOutcome: pa };
+    return { state: end, flags: [...flags], halfEnded: true, gameEnded: true, runsScored: runs, paOutcome: pa, movedFromEmptyBase };
   }
-  return { state: s, flags: [...flags], halfEnded: false, gameEnded: false, runsScored: runs, paOutcome: pa };
+  return { state: s, flags: [...flags], halfEnded: false, gameEnded: false, runsScored: runs, paOutcome: pa, movedFromEmptyBase };
 }
 
 /** When the model said more runs scored than the inferred moves produce, send the lead runners home. */

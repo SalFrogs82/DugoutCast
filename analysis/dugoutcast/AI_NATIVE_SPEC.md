@@ -221,6 +221,21 @@ components:
             play_by_play: { type: string, enum: [ray_donnelly, gary_lindell, kelsey_ward, erin_matthews, walt_hensley, hank_purcell] }
             color: { type: string, enum: [ray_donnelly, gary_lindell, kelsey_ward, erin_matthews, walt_hensley, hank_purcell] }
         filmStartsAt: { type: string, description: "Optional MM:SS / H:MM:SS where the first pitch happens; analysis starts here" }
+        startingSituation:
+          description: "Optional: where the game stands at the film's first pitch when the film starts mid-game (RB-032). Absent: top of the 1st, 0-0"
+          type: object
+          required: [inning, half, outs, score]
+          additionalProperties: false
+          properties:
+            inning: { type: integer, minimum: 1, maximum: 30 }
+            half: { type: string, enum: [top, bottom] }
+            outs: { type: integer, minimum: 0, maximum: 2 }
+            score: { type: object, required: [home, away], properties: { home: { type: integer, minimum: 0 }, away: { type: integer, minimum: 0 } } }
+            runners:
+              type: object
+              required: [first, second, third]
+              additionalProperties: false
+              properties: { first: { type: boolean }, second: { type: boolean }, third: { type: boolean } }
         lineScore:
           description: "Optional scoring anchor from the scorebook or GameChanger (RB-031)"
           type: object
@@ -563,7 +578,8 @@ deterministic game-state rules code; "the model" is any AI model call; "fake" me
 
 ### C. Game-state engine (server, pure code)
 
-Initial state: inning 1, top, 0 outs, 0-0 count, bases empty, score 0-0. The top half is the away team batting.
+Initial state: inning 1, top, 0 outs, 0-0 count, bases empty, score 0-0. The top half is the away team batting. When
+the film starts mid-game, the starting situation the owner entered replaces it (RB-032).
 
 **RB-020 · server · P0 · fix BR-048 · Balls and walks**
 - Given a 3-1 count, runner on first only
@@ -621,6 +637,20 @@ Initial state: inning 1, top, 0 outs, 0-0 count, bases empty, score 0-0. The top
 - Given a scored game
 - When `GET /api/games/{id}/plays` is called
 - Then each play has `stateBefore` and `stateAfter` with inning, half, outs, balls, strikes, bases and score as structured values (never display strings), and plays are ordered by time.
+
+**RB-032 · server · P1 · new (owner request 2026-12-09) · A film that starts mid-game is scored from the entered situation**
+- Given a setup `startingSituation` of bottom of the 3rd, 1 out, a runner on first, score away 1 home 2
+- When the game is scored
+- Then the first play's `stateBefore` is that situation (the runner is an unknown player, `"?"`, like the tiebreaker runner), every later state follows from it, and the first batter on film is not called the half-inning's leadoff hitter.
+- And with a line score, the half the film starts in is not corrected to it (runs scored before the film's first pitch are already in the entered score); later halves are, as RB-031 says.
+- And the situation is validated: inning 1–30, half `top` or `bottom`, outs 0–2, a score for both teams; runners optional. Without one, or with one equal to the top of the 1st at 0-0 with nobody on, scoring starts at the top of the 1st as before.
+
+**RB-033 · server · P1 · new (owner request 2026-12-09) · Evidence the score keeping cannot follow is listed for review**
+- Given a film with no scoreboard that starts in the bottom of the 3rd with 1 out, and no starting situation entered
+- When the model reports a break between innings while the engine's half-inning still has outs to go (no play starting within 10 s of the break ends the half; Phase 0 tunes the 10 s)
+- Then the game lists one review item at the first such break, naming the half-inning and outs the engine had, counting the later breaks that didn't line up either, and saying to enter the starting situation if the film starts mid-game; the engine's state is not changed by the break.
+- And each half-inning in which plays moved a runner from a base the engine had empty gets one review item covering those plays, naming the half and how many plays; in the film's first half-inning with no starting situation entered, it also says to enter one.
+- And because these are review items, the game ends `needs_review` instead of `ready`, as it does for the line-score items of RB-031.
 
 ### D. Commentary writing (server)
 
@@ -863,6 +893,11 @@ Initial state: inning 1, top, 0 outs, 0-0 count, bases empty, score 0-0. The top
 - Then the setup screen offers those announcers, each with a description and a button that plays its sample clip (one clip at a time), starts with the server's preselected pair, never puts one announcer in both seats (choosing the other seat's announcer swaps the two), and saves the pair with the game; the player labels each line with the game's own booth.
 - Without such voices there is no picker and the style's voices are shown (RB-109).
 
+**RB-115 · web · P1 · new (owner request 2026-12-09; the server side is RB-032) · Starting situation for a mid-game film**
+- Given a film that starts after the game's first pitch
+- Then the setup screen's scoring help has a "The film starts mid-game" box; ticked, it asks for the inning, top or bottom, outs (0–2), each team's score and the runners on base at the film's first pitch, and saves them with the game as `startingSituation` (no runners ticked sends none).
+- Left unticked, or unticked after filling it in, no starting situation is sent.
+
 ### Legacy rules deliberately not carried forward
 
 | Legacy rules | Why dropped |
@@ -884,8 +919,8 @@ Initial state: inning 1, top, 0 outs, 0-0 count, bases empty, score 0-0. The top
 
 | Service | Rules |
 |---|---|
-| `server` | RB-001 – RB-005, RB-007, RB-008, RB-010 – RB-017, RB-020 – RB-031, RB-040 – RB-049, RB-050 – RB-056, RB-060 – RB-072 |
-| `web` | RB-006, RB-100 – RB-114 |
+| `server` | RB-001 – RB-005, RB-007, RB-008, RB-010 – RB-017, RB-020 – RB-033, RB-040 – RB-049, RB-050 – RB-056, RB-060 – RB-072 |
+| `web` | RB-006, RB-100 – RB-115 |
 
 ## Open questions (not blocking the build)
 

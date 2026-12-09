@@ -9,7 +9,7 @@ specification source, never as a template).
 
 | What | File |
 |---|---|
-| Capabilities, priorities (P0/P1/P2/dropped), domain model, HTTP contract (OpenAPI), NFRs, the 73 behavior rules (RB-###) | `analysis/dugoutcast/AI_NATIVE_SPEC.md` |
+| Capabilities, priorities (P0/P1/P2/dropped), domain model, HTTP contract (OpenAPI), NFRs, the 76 behavior rules (RB-###) | `analysis/dugoutcast/AI_NATIVE_SPEC.md` |
 | Architecture, job design, status transitions, time budget, Target versions, security, deployment, scaffolding conventions | `analysis/dugoutcast/REIMAGINED_ARCHITECTURE.md` |
 | Legacy business rules (BR-###) with citations | `analysis/dugoutcast/BUSINESS_RULES.md` |
 | Legacy data objects (nothing was persisted) | `analysis/dugoutcast/DATA_OBJECTS.md` |
@@ -35,8 +35,8 @@ One npm workspace (this directory), one lockfile, one Docker image (`server/Dock
 
 | Service | Directory | Runs as | Owns | Rules |
 |---|---|---|---|---|
-| server | `server/` | `api` process (Fastify 5; also serves `web/dist`) and `worker` process (pg-boss 12), TypeScript run directly by Node 26 | auth, HTTP API (`src/api/contract.ts` is the single source of the contract), stage jobs, crons, AI ports/adapters/fakes and spend guard, game-state engine, script slots and validation, media (FFmpeg), storage (R2 / local), Drizzle schema | RB-001 – RB-005, RB-007, RB-008, RB-010 – RB-017, RB-020 – RB-031, RB-040 – RB-049, RB-050 – RB-056, RB-060 – RB-072 |
-| web | `web/` | static SPA built by Vite 8 (React 19, Tailwind 4, React Router 8, TanStack Query 5) | sign-in, game setup, resumable upload, live progress, broadcast player (sync, Web Audio mixer, URL refresh), captions, scorebug, play list, download | RB-006, RB-100 – RB-114 |
+| server | `server/` | `api` process (Fastify 5; also serves `web/dist`) and `worker` process (pg-boss 12), TypeScript run directly by Node 26 | auth, HTTP API (`src/api/contract.ts` is the single source of the contract), stage jobs, crons, AI ports/adapters/fakes and spend guard, game-state engine, script slots and validation, media (FFmpeg), storage (R2 / local), Drizzle schema | RB-001 – RB-005, RB-007, RB-008, RB-010 – RB-017, RB-020 – RB-033, RB-040 – RB-049, RB-050 – RB-056, RB-060 – RB-072 |
+| web | `web/` | static SPA built by Vite 8 (React 19, Tailwind 4, React Router 8, TanStack Query 5) | sign-in, game setup, resumable upload, live progress, broadcast player (sync, Web Audio mixer, URL refresh), captions, scorebug, play list, download | RB-006, RB-100 – RB-115 |
 
 Processing chain per game (one pg-boss job per stage, per-unit checkpoint rows, status change and next enqueue in one
 transaction): `ingest → playback ∥ analyze → score → commentate → assemble → (ready / needs_review) → render`.
@@ -69,8 +69,9 @@ one scored game, and `--sample` does it on a scripted seven-inning game with no 
 wrapped in `it.fails("RB-0xx …")` (it runs and is reported as an expected failure); flipping it to `it` is the
 definition of done. Never `it.skip` a rule. AI is always a fake in tests; FFmpeg tests generate tiny `lavfi` fixtures.
 
-**Status (2026-12-07, after the picked announcer voices):** 248 tests (server 136, web 98, db 14; the db suite was last
-run 2026-12-03): 226 pass, 22 expected failures covering 11 pending rules; all 73 spec rules have a test. The live
+**Status (2026-12-09, after mid-game films):** 256 tests (server 141, web 101, db 14; the db suite was last run
+2026-12-03, and locally it needs a database role that may create databases): 234 pass, 22 expected failures covering
+11 pending rules; all 76 spec rules have a test. The live
 suite (4 tests: Gemini, Claude, ElevenLabs ×2) skips without `RUN_LIVE_TESTS=1` and the keys; the ElevenLabs part
 passed against the real API on 2026-12-07. The whole server pipeline runs end to end
 (`ingest → playback ∥ analyze → score → commentate → assemble → render`), on fakes in the acceptance suite and once on
@@ -109,6 +110,13 @@ Server design notes worth knowing before changing the stages:
   default talent in the style's Gemini voices. A picked voice that is no longer configured fails the game at
   `commentate` with the setup message; it is never swapped for another voice. See the architecture's "Picked
   announcer voices".
+- **Films that start mid-game (RB-032, RB-033, RB-115, owner decision 2026-12-09):** the setup's optional
+  `startingSituation` (inning, half, outs, score, occupied bases) seeds `scoreGame` through `startState`
+  (`src/domain/engine/state.ts`) instead of the top of the 1st; with a line score, the half the film starts in is not
+  corrected. `scoreGame` also adds `score` review items, so the game ends `needs_review`, for a model-reported break
+  between innings while the engine's half still has outs to go (first one, later ones counted; the break never changes
+  the state) and, per half-inning, for runner moves from bases the engine had empty. Changing the situation after
+  scoring waits for RB-068. See the architecture's "Films that start mid-game".
 
 ## Configuration (names only)
 

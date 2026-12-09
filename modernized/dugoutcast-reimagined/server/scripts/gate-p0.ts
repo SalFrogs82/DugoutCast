@@ -12,12 +12,12 @@ export const SERVER_RULES = [
   "RB-007",
   "RB-008",
   ...range(10, 17),
-  ...range(20, 31),
+  ...range(20, 33),
   ...range(40, 49),
-  ...range(50, 55),
+  ...range(50, 56),
   ...range(60, 72),
 ];
-export const P1_RULES = new Set(["RB-016", "RB-027", "RB-048", "RB-049", "RB-067", "RB-068"]);
+export const P1_RULES = new Set(["RB-016", "RB-027", "RB-032", "RB-033", "RB-048", "RB-049", "RB-056", "RB-067", "RB-068"]);
 export const P0_RULES = SERVER_RULES.filter((r) => !P1_RULES.has(r));
 
 const dir = fileURLToPath(new URL("../test/acceptance", import.meta.url));

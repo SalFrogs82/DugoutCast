@@ -1,5 +1,6 @@
-// CAP-01 + CAP-02: game setup (teams, our side, innings, rosters, announcer style, optional line score and film
-// start) and the film upload. RB-006 (upload validation and recovery), RB-109 (style picker), RB-114 (announcers).
+// CAP-01 + CAP-02: game setup (teams, our side, innings, rosters, announcer style, optional line score, film start
+// and the situation at the film's first pitch) and the film upload. RB-006 (upload validation and recovery), RB-109
+// (style picker), RB-114 (announcers), RB-115 (mid-game film).
 
 import { useState, type FormEvent } from "react";
 import { useNavigate } from "react-router";
@@ -16,6 +17,7 @@ import {
 import { FilmPicker, type PickedFilm } from "../components/FilmPicker.tsx";
 import { LineScoreEditor } from "../components/LineScoreEditor.tsx";
 import { RosterEditor } from "../components/RosterEditor.tsx";
+import { StartingSituationEditor } from "../components/StartingSituationEditor.tsx";
 import { StylePicker } from "../components/StylePicker.tsx";
 import { Uploader } from "../components/Uploader.tsx";
 import { VoicePicker } from "../components/VoicePicker.tsx";
@@ -45,6 +47,7 @@ export function cleanSetup(s: GameSetup): GameSetup {
   out.announcerStyle = s.announcerStyle ?? DEFAULT_ANNOUNCER_STYLE;
   if (s.voices) out.voices = s.voices;
   if (s.filmStartsAt?.trim()) out.filmStartsAt = s.filmStartsAt.trim();
+  if (s.startingSituation) out.startingSituation = s.startingSituation;
   if (s.lineScore) out.lineScore = s.lineScore;
   if (s.finalScore) out.finalScore = s.finalScore;
   return out;
@@ -194,6 +197,12 @@ export function NewGamePage() {
             className="w-32 rounded border px-3 py-2 font-mono"
           />
         </label>
+        <StartingSituationEditor
+          awayTeam={setup.awayTeam}
+          homeTeam={setup.homeTeam}
+          value={setup.startingSituation}
+          onChange={(startingSituation) => set({ startingSituation })}
+        />
       </details>
 
       {formError ? (

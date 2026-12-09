@@ -1,12 +1,14 @@
 // Behavior contract section C (and RB-031 from section H): the game-state engine. Pure code, no model.
 
 import { afterEach, describe, expect, it } from "vitest";
+import { GameSetupSchema } from "../../src/api/contract.ts";
 import { applyPlay } from "../../src/domain/engine/rules.ts";
 import { scoreGame } from "../../src/domain/engine/replay.ts";
 import { contextFromSetup, initialState } from "../../src/domain/engine/state.ts";
-import type { GameState, Play, ScorebugReading } from "../../src/domain/types.ts";
+import type { GameSetup, GameState, Play, ScorebugReading } from "../../src/domain/types.ts";
+import { leadoffPlays } from "../../src/jobs/stages/commentate.ts";
 import { createHarness, SETUP, type Harness } from "../support/harness.ts";
-import { bip, pitch, sequence } from "../support/plays.ts";
+import { bip, pitch, play, sequence } from "../support/plays.ts";
 
 const ctx = contextFromSetup({ scheduledInnings: 7, tiebreakerRunner: true });
 
@@ -227,5 +229,118 @@ describe("C. Game-state engine", () => {
     expect(differs.finalState.score).toEqual({ away: 4, home: 0 });
     expect(differs.reviewItems).toHaveLength(1);
     expect(differs.plays.slice(0, -1).map((p) => p.stateAfter)).toEqual(same.plays.slice(0, -1).map((p) => p.stateAfter));
+  });
+
+  // The film starts in the bottom of the 3rd: 1 out, a runner on first, home 2 away 1.
+  const MID_GAME: GameSetup["startingSituation"] = {
+    inning: 3,
+    half: "bottom",
+    outs: 1,
+    score: { away: 1, home: 2 },
+    runners: { first: true, second: false, third: false },
+  };
+
+  it("RB-032 a film that starts mid-game is scored from the entered situation: inning, half, outs, score and runners", () => {
+    const plays = [
+      bip(10, "groundout", { batterJersey: "7", outsOnPlay: 1, runs: 0, runnerMoves: [{ from: "batter", to: "out" }, { from: "first", to: "second" }] }),
+      bip(40, "single", { batterJersey: "12", outsOnPlay: 0, runs: 1, runnerMoves: [{ from: "second", to: "home" }, { from: "batter", to: "first" }] }),
+      bip(70, "flyout", { batterJersey: "3", outsOnPlay: 1, runs: 0, runnerMoves: [{ from: "batter", to: "out" }] }),
+      ...sequence(100, "hooo"),
+      ...sequence(200, "h"),
+    ];
+    const scored = scoreGame(plays, { ...SETUP, startingSituation: MID_GAME }, []);
+    expect(scored.plays[0]!.stateBefore).toMatchObject({
+      inning: 3,
+      half: "bottom",
+      outs: 1,
+      score: { away: 1, home: 2 },
+      bases: { first: "?", second: null, third: null },
+    });
+    expect(scored.plays.flatMap((p) => p.flags)).toEqual([]);
+    expect(scored.plays[1]!.stateAfter!.score).toEqual({ away: 1, home: 3 });
+    expect(scored.halfInnings.map((x) => x.key)).toEqual(["3-bottom", "4-top", "4-bottom"]);
+    expect(scored.finalState.score).toEqual({ away: 2, home: 4 });
+    expect(scored.reviewItems).toEqual([]);
+
+    // The first batter on film is not the half-inning's leadoff hitter; the next half's first batter is.
+    const firstHalf = scored.plays.filter((p) => p.stateBefore!.inning === 3);
+    expect(leadoffPlays(firstHalf, 7).size).toBe(0);
+    const topFour = scored.plays.filter((p) => p.stateBefore!.inning === 4 && p.stateBefore!.half === "top");
+    expect([...leadoffPlays(topFour, 7)]).toEqual([topFour[0]!.id]);
+    // An extra inning's tiebreaker runner on second still leaves the first batter as the leadoff hitter.
+    const extra = { ...topFour[0]!, stateBefore: { ...topFour[0]!.stateBefore!, inning: 8, bases: { first: null, second: "?", third: null } } };
+    expect([...leadoffPlays([extra], 7)]).toEqual([extra.id]);
+  });
+
+  it("RB-032 with a line score, the half the film starts in is not corrected (its earlier runs are in the entered score); later halves are", () => {
+    const setup = {
+      ...SETUP,
+      startingSituation: { inning: 2, half: "top" as const, outs: 1, score: { away: 1, home: 0 } },
+      lineScore: { away: [0, 1, 2], home: [0, 0] },
+    };
+    const plays = retime(sequence(0, ["oo", "ooo", "hooo"].join("")), 10, 10);
+    const scored = scoreGame(plays, setup, []);
+    const bottomTwo = scored.plays.find((p) => p.stateBefore!.inning === 2 && p.stateBefore!.half === "bottom")!;
+    expect(bottomTwo.stateBefore!.score).toEqual({ away: 1, home: 0 });
+    expect(scored.finalState.score.away).toBe(3);
+    expect(scored.reviewItems).toHaveLength(1);
+    expect(scored.reviewItems[0]!.reason).toContain("top of the 3rd");
+  });
+
+  it("RB-032 the starting situation is validated: outs 0-2, inning from 1, top or bottom, a score for each team", () => {
+    const base = { homeTeam: "Eagles", awayTeam: "Hawks" };
+    expect(GameSetupSchema.safeParse({ ...base, startingSituation: MID_GAME }).success).toBe(true);
+    expect(GameSetupSchema.safeParse({ ...base, startingSituation: { ...MID_GAME, outs: 3 } }).success).toBe(false);
+    expect(GameSetupSchema.safeParse({ ...base, startingSituation: { ...MID_GAME, inning: 0 } }).success).toBe(false);
+    expect(GameSetupSchema.safeParse({ ...base, startingSituation: { ...MID_GAME, half: "middle" } }).success).toBe(false);
+    expect(GameSetupSchema.safeParse({ ...base, startingSituation: { inning: 3, half: "top", outs: 0 } }).success).toBe(false);
+    // Without one, scoring starts at the top of the 1st as before.
+    expect(scoreGame(sequence(0, "o"), SETUP, []).plays[0]!.stateBefore).toEqual(initialState());
+  });
+
+  it("RB-033 a break between innings while the score keeping still has outs to go is listed for review once, counting later breaks that don't line up", () => {
+    // Real game: bottom of the 3rd with 1 out when the film starts. Nobody entered the situation.
+    const plays = [
+      ...sequence(0, "oo"),
+      play({ tStartSec: 20, kind: "inning_break" }),
+      ...sequence(60, "ooo"),
+      play({ tStartSec: 90, kind: "inning_break" }),
+      ...sequence(130, "ooo"),
+      play({ tStartSec: 160, kind: "inning_break" }),
+    ];
+    const lost = scoreGame(plays, SETUP, []);
+    expect(lost.reviewItems).toHaveLength(1);
+    const item = lost.reviewItems[0]!;
+    expect(item).toMatchObject({ stage: "score", fromSec: 20 });
+    expect(item.reason).toContain("top of the 1st");
+    expect(item.reason).toContain("2 outs");
+    expect(item.reason).toContain("2 later");
+
+    expect(scoreGame(plays, { ...SETUP, startingSituation: { ...MID_GAME, runners: undefined } }, []).reviewItems).toEqual([]);
+
+    // A break timed a moment before the third out it follows still lines up.
+    const early = [...sequence(0, "oo"), play({ tStartSec: 19, kind: "inning_break" }), ...sequence(20, "o"), ...sequence(60, "o")];
+    expect(scoreGame(early, SETUP, []).reviewItems).toEqual([]);
+  });
+
+  it("RB-033 plays that move a runner from a base the score keeping had empty are listed for review, one item per half-inning", () => {
+    const plays = [
+      bip(10, "single", { runs: 1, outsOnPlay: 0, runnerMoves: [{ from: "second", to: "home" }, { from: "batter", to: "first" }] }),
+      bip(20, "single", { runs: 1, outsOnPlay: 0, runnerMoves: [{ from: "third", to: "home" }, { from: "first", to: "second" }, { from: "batter", to: "first" }] }),
+      ...sequence(30, "ooo"),
+      ...sequence(60, "ooo"),
+    ];
+    const scored = scoreGame(plays, SETUP, []);
+    expect(scored.reviewItems).toHaveLength(1);
+    const item = scored.reviewItems[0]!;
+    expect(item).toMatchObject({ stage: "score", fromSec: 10, toSec: 21 });
+    expect(item.reason).toContain("top of the 1st");
+    expect(item.reason).toContain("2 plays");
+    // The film's first half-inning, with no situation entered: the item says how to fix a mid-game start.
+    expect(item.reason).toContain("starts mid-game");
+
+    // With the runners entered, the same plays line up.
+    const entered = scoreGame(plays, { ...SETUP, startingSituation: { inning: 1, half: "top", outs: 0, score: { away: 0, home: 0 }, runners: { first: false, second: true, third: true } } }, []);
+    expect(entered.reviewItems).toEqual([]);
   });
 });

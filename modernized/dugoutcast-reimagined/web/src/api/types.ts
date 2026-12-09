@@ -40,6 +40,17 @@ export interface Score {
   away: number;
 }
 
+/** Where the game stands at the film's first pitch when the film starts mid-game (RB-032, RB-115). */
+export interface StartingSituation {
+  inning: number;
+  half: Half;
+  /** 0-2. */
+  outs: number;
+  score: Score;
+  /** Occupied bases; absent when nobody is on. */
+  runners?: { first: boolean; second: boolean; third: boolean };
+}
+
 /** Optional scoring anchor (RB-031). `null` = unknown, or not played. */
 export interface LineScore {
   away?: Array<number | null>;
@@ -59,6 +70,8 @@ export interface GameSetup {
   voices?: AnnouncerPick;
   /** MM:SS or H:MM:SS where the first pitch happens; analysis starts here. */
   filmStartsAt?: string;
+  /** Absent: the film starts at the top of the 1st. */
+  startingSituation?: StartingSituation;
   lineScore?: LineScore;
   finalScore?: Score;
 }
@@ -75,6 +88,8 @@ export const SETUP_LIMITS = {
   scheduledInningsMax: 12,
   scheduledInningsDefault: 7,
   filmStartsAtPattern: /^(?:\d+:)?[0-5]?\d:[0-5]\d$/,
+  startingInningMax: 30,
+  scoreMax: 999,
 } as const;
 
 // ---------------------------------------------------------------------------------------------------------------

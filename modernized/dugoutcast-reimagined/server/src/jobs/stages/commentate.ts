@@ -124,9 +124,19 @@ export function playBudgets(callable: readonly Play[], nextPlaySec: ReadonlyMap<
   });
 }
 
-/** Plays of a half-inning that belong to its leadoff plate appearance (for the "{batter}" fallback phrase). */
-function leadoffPlays(callable: readonly Play[]): Set<string> {
+/**
+ * Plays of a half-inning that belong to its leadoff plate appearance (for the "{batter}" fallback phrase). None when
+ * the film picks the half up after it began, with outs or runners already there (RB-032); an extra inning's
+ * tiebreaker runner on second (RB-027) does not count.
+ */
+export function leadoffPlays(callable: readonly Play[], scheduledInnings: number): Set<string> {
   const out = new Set<string>();
+  const start = callable[0]?.stateBefore;
+  if (start) {
+    const tiebreakerOnly = start.inning > scheduledInnings && start.bases.first === null && start.bases.third === null;
+    const runners = start.bases.first !== null || start.bases.third !== null || (start.bases.second !== null && !tiebreakerOnly);
+    if (start.outs > 0 || runners) return out;
+  }
   for (const p of callable) {
     out.add(p.id);
     const before = p.stateBefore;
@@ -168,7 +178,7 @@ export function scriptRequestFor(plan: HalfPlan, rewrite?: Parameters<typeof bui
 export function checkScript(plan: HalfPlan, lines: readonly { speaker: Speaker; play_id: string | null; text: string; energy: number }[]): CheckedLine[] | string {
   const byId = new Map(plan.callable.map((p) => [p.id, p]));
   const budgetById = new Map(plan.budgets.map((b) => [b.playId, b]));
-  const leadoff = leadoffPlays(plan.callable);
+  const leadoff = leadoffPlays(plan.callable, plan.setup.scheduledInnings);
   const kept = lines.filter((l) => l.play_id !== null && byId.has(l.play_id));
   const coverage = checkCoverage([...byId.keys()], kept.map((l) => ({ speaker: l.speaker, playId: l.play_id })));
   if (coverage.length) return `script did not call every play once (${coverage.map((i) => i.kind).join(", ")})`;
@@ -254,7 +264,7 @@ async function rewriteLine(inp: HalfInputs, d: Draft, limit: number): Promise<vo
       const parsed = parseModelOutput(scriptSchema, call.output);
       const line = parsed.ok ? parsed.value.lines.find((l) => l.speaker === d.speaker && (l.play_id === d.play.id || parsed.value.lines.length === 1)) : undefined;
       if (line && validateTemplate(line.text, inp.allow).length === 0) {
-        const filled = fillSlots(line.text, { setup: game.setup, play: d.play, leadoff: leadoffPlays(inp.callable).has(d.play.id) });
+        const filled = fillSlots(line.text, { setup: game.setup, play: d.play, leadoff: leadoffPlays(inp.callable, game.setup.scheduledInnings).has(d.play.id) });
         if (filled.unknownSlots.length === 0) {
           d.template = line.text;
           d.text = filled.text;

@@ -1,6 +1,7 @@
-// scoreGame(plays, anchors, setup): one sequential pass of the engine over the merged play log.
-// Every play gets stateBefore/stateAfter as structured values (RB-030); anchors correct the derived state
-// (scorebug RB-029, line score / final score RB-031); plays after the game ended are flagged (RB-026).
+// scoreGame(plays, anchors, setup): one sequential pass of the engine over the merged play log, from the top of the
+// 1st or the situation entered for a mid-game film (RB-032). Every play gets stateBefore/stateAfter as structured
+// values (RB-030); anchors correct the derived state (scorebug RB-029, line score / final score RB-031); plays after
+// the game ended are flagged (RB-026); evidence the engine cannot follow is listed for review (RB-033).
 
 import type { GameSetup, GameState, Half, Play, PlayFlag, ReviewItem, ScorebugReading, Score } from "../types.ts";
 import { halfKey } from "../types.ts";
@@ -13,7 +14,7 @@ import {
   lineScoreRuns,
   readingAgrees,
 } from "./reconcile.ts";
-import { cloneState, contextFromSetup, initialState, sameState } from "./state.ts";
+import { cloneState, contextFromSetup, sameState, startState, startsMidGame } from "./state.ts";
 
 /** Flags the engine owns; they are recomputed on every pass so re-scoring is idempotent. */
 const ENGINE_FLAGS: readonly PlayFlag[] = ["inconsistent", "scorebug_mismatch", "line_score_mismatch", "after_game_end"];
@@ -42,9 +43,35 @@ export interface ScoreOptions {
    * this many seconds before the reading. Phase 0 tunes it.
    */
   scorebugSettleSec?: number;
+  /**
+   * A break between innings may be timed a little before the third out it follows. The half-inning counts as ended
+   * at the break if a play starting within this many seconds after it ends the half (RB-033). Phase 0 tunes it.
+   */
+  inningBreakSettleSec?: number;
 }
 
-type EngineSetup = Pick<GameSetup, "scheduledInnings" | "tiebreakerRunner" | "lineScore" | "finalScore">;
+type EngineSetup = Pick<GameSetup, "scheduledInnings" | "tiebreakerRunner" | "lineScore" | "finalScore" | "startingSituation">;
+
+/** Plays that can change the count, the outs, the bases or the score. */
+const ACTION_KINDS: ReadonlySet<Play["kind"]> = new Set(["pitch", "ball_in_play", "baserunning"]);
+
+interface BreakMismatch {
+  fromSec: number;
+  toSec: number;
+  inning: number;
+  half: Half;
+  outs: number;
+}
+
+interface EmptyBaseMoves {
+  inning: number;
+  half: Half;
+  plays: number;
+  fromSec: number;
+  toSec: number;
+}
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 export function sortPlays<T extends Pick<Play, "tStartSec" | "windowIdx" | "eventIdx">>(plays: readonly T[]): T[] {
   return [...plays].sort((a, b) => a.tStartSec - b.tStartSec || a.windowIdx - b.windowIdx || a.eventIdx - b.eventIdx);
@@ -58,6 +85,7 @@ export function scoreGame(
 ): ScoredGame {
   const ctx = contextFromSetup(setup);
   const settle = options.scorebugSettleSec ?? 5;
+  const breakSettle = options.inningBreakSettleSec ?? 10;
   const readings = [...scorebug].sort((a, b) => a.tSec - b.tSec);
   const plays: Play[] = sortPlays(inputPlays).map((p, i) => ({
     ...p,
@@ -67,7 +95,9 @@ export function scoreGame(
   const reviewItems: ReviewItem[] = [];
   const lineScoreKnown = hasKnownLineScore(setup);
 
-  let state = initialState();
+  let state = startState(setup);
+  const midGame = startsMidGame(setup);
+  const filmStartKey = halfKey(state.inning, state.half);
   let ended = false;
   let previousPa: Play["outcome"] = null;
   let readingIdx = 0;
@@ -77,6 +107,12 @@ export function scoreGame(
   let halfStartKey = halfKey(state.inning, state.half);
   let halfFromSec: number | null = null;
   let lastScoringIdxInHalf = -1;
+  // RB-033: breaks between innings seen while the engine's half still had outs to go, and runner moves from bases the
+  // engine had empty, per half-inning.
+  let actionsInHalf = 0;
+  let pendingBreak: BreakMismatch | null = null;
+  const breakMismatches: BreakMismatch[] = [];
+  const emptyBaseMoves = new Map<string, EmptyBaseMoves>();
 
   const addFlag = (p: Play, f: PlayFlag) => {
     if (!p.flags.includes(f)) p.flags.push(f);
@@ -88,6 +124,8 @@ export function scoreGame(
       halfStartScore = { ...s.score };
       halfFromSec = null;
       lastScoringIdxInHalf = -1;
+      actionsInHalf = 0;
+      pendingBreak = null;
     }
   };
 
@@ -119,6 +157,16 @@ export function scoreGame(
     }
 
     noteHalf(state);
+    if (!state.final) {
+      if (p.kind === "inning_break") {
+        if (actionsInHalf > 0 && !pendingBreak) {
+          pendingBreak = { fromSec: p.tStartSec, toSec: p.tEndSec, inning: state.inning, half: state.half, outs: state.outs };
+        }
+      } else if (ACTION_KINDS.has(p.kind) && pendingBreak && p.tStartSec > pendingBreak.fromSec + breakSettle) {
+        breakMismatches.push(pendingBreak);
+        pendingBreak = null;
+      }
+    }
     if (halfFromSec === null && !state.final) halfFromSec = p.tStartSec;
     p.stateBefore = cloneState(state);
     let flagLineScoreOnThis = false;
@@ -127,6 +175,8 @@ export function scoreGame(
       previousPaOutcome: previousPa,
       onHalfEnd: (end) => {
         if (!lineScoreKnown) return end;
+        // The half the film starts in: runs scored before the first pitch on film are already in the entered score.
+        if (midGame && halfKey(end.inning, end.half) === filmStartKey) return end;
         const expected = lineScoreRuns(setup, end.inning, end.half);
         if (expected === null) return end;
         const side = end.half === "top" ? "away" : "home";
@@ -147,6 +197,18 @@ export function scoreGame(
     });
 
     for (const f of result.flags) addFlag(p, f);
+    if (ACTION_KINDS.has(p.kind) && !state.final) actionsInHalf += 1;
+    if (result.halfEnded) pendingBreak = null;
+    if (result.movedFromEmptyBase) {
+      const key = halfKey(state.inning, state.half);
+      const seen = emptyBaseMoves.get(key);
+      if (seen) {
+        seen.plays += 1;
+        seen.toSec = Math.max(seen.toSec, p.tEndSec);
+      } else {
+        emptyBaseMoves.set(key, { inning: state.inning, half: state.half, plays: 1, fromSec: p.tStartSec, toSec: p.tEndSec });
+      }
+    }
     if (flagLineScoreOnThis) addFlag(p, "line_score_mismatch");
     if (result.runsScored > 0 || (result.state.score.home + result.state.score.away > state.score.home + state.score.away)) {
       lastScoringIdxInHalf = i;
@@ -156,6 +218,35 @@ export function scoreGame(
     else if (p.kind === "pitch" || p.kind === "ball_in_play") previousPa = null;
     if (result.gameEnded) ended = true;
     state = result.state;
+  }
+
+  if (pendingBreak) breakMismatches.push(pendingBreak);
+  const firstBreak = breakMismatches[0];
+  if (firstBreak) {
+    const later = breakMismatches.length - 1;
+    reviewItems.push({
+      stage: "score",
+      fromSec: firstBreak.fromSec,
+      toSec: firstBreak.toSec,
+      reason:
+        `The film shows a break between innings here, but the score keeping still had the ${describeHalf(firstBreak.inning, firstBreak.half)} ` +
+        `going with ${plural(firstBreak.outs, "out")}, so the innings and score from here on may be off.` +
+        (later > 0 ? ` ${plural(later, "later break")} between innings didn't line up either.` : "") +
+        (midGame
+          ? " Check the starting situation entered for the film and the plays before this point."
+          : " If the film starts mid-game, enter the game situation at its first pitch; otherwise check the plays before this point."),
+    });
+  }
+  for (const [key, m] of emptyBaseMoves) {
+    reviewItems.push({
+      stage: "score",
+      fromSec: m.fromSec,
+      toSec: m.toSec,
+      reason:
+        `In the ${describeHalf(m.inning, m.half)}, ${plural(m.plays, "play")} moved a runner from a base the score keeping had empty, ` +
+        "so runs or outs there may be wrong." +
+        (key === filmStartKey && !midGame ? " If the film starts mid-game with runners on base, enter the game situation at its first pitch." : ""),
+    });
   }
 
   // A final score alone corrects only the final state and adds one review item if it differs (RB-031).
@@ -174,6 +265,7 @@ export function scoreGame(
     }
   }
 
+  reviewItems.sort((a, b) => a.fromSec - b.fromSec);
   return { plays, finalState: state, ended, reviewItems, halfInnings: groupHalfInnings(plays) };
 }
 

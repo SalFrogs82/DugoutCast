@@ -181,6 +181,18 @@ export interface LineScore {
   home: (number | null)[];
 }
 
+/**
+ * Where the game stands at the film's first pitch (RB-032): the engine starts here instead of the top of the 1st.
+ * Runners are known only as occupied bases.
+ */
+export interface StartingSituation {
+  inning: number;
+  half: Half;
+  outs: number;
+  score: Score;
+  runners?: { first: boolean; second: boolean; third: boolean } | undefined;
+}
+
 export interface GameSetup {
   title?: string | undefined;
   homeTeam: string;
@@ -194,6 +206,8 @@ export interface GameSetup {
   voices?: { play_by_play: AnnouncerId; color: AnnouncerId } | undefined;
   /** "MM:SS" or "H:MM:SS" of the first pitch; analysis starts there. */
   filmStartsAt?: string | undefined;
+  /** The game situation at the film's first pitch, when the film starts mid-game (RB-032). Absent: top of the 1st. */
+  startingSituation?: StartingSituation | undefined;
   lineScore?: LineScore | undefined;
   finalScore?: Score | undefined;
   /** International tiebreaker: runner on second from the first extra inning (RB-027). Default on. */

@@ -119,11 +119,11 @@ server/
       styles.ts           the 4 announcer styles + booth talent (migrated from legacy, see Data migration)
       windows.ts          planWindows(duration, W, O, startAt) (RB-010); toAbsolute(windowStart, seconds) (RB-011)
       merge.ts            mergeWindowPlays(...) de-duplication across overlaps; stable play key (window, event index) (RB-015, RB-016, RB-063)
-      engine/             the softball game-state engine (RB-020 – RB-031)
-        state.ts          initialState(setup); applyPlay(state, play) -> { state, flags }
+      engine/             the softball game-state engine (RB-020 – RB-033)
+        state.ts          initialState(); startState(setup) for a mid-game film (RB-032); applyPlay(state, play) -> { state, flags }
         rules.ts          count, walk, strikeout, foul, HBP, forced runners, outs, half-inning, game end, tiebreaker
         reconcile.ts      scorebug readings (RB-029) and owner line score / final score (RB-031) as anchors
-        replay.ts         scoreGame(plays, anchors, setup) -> plays with stateBefore/stateAfter; rescoreFrom(seq) (RB-068)
+        replay.ts         scoreGame(plays, anchors, setup) -> plays with stateBefore/stateAfter and review items for evidence it cannot follow (RB-033); rescoreFrom(seq) (RB-068)
       script/             no model calls
         digest.ts         "game so far" digest per half-inning, built from the play log (critique M7)
         slots.ts          fill {batter} {batter.last} {fielder:N} {runner:N} {pitcher} {score} {outs} {inning} {count} from roster + state (RB-044, RB-045)
@@ -385,6 +385,21 @@ the script, captions and player follow. Gemini's prebuilt voices remain the boot
 
 Not built: changing a game's announcers after it is voiced (that is RB-049's restyle, still pending), and a picker on
 the game page.
+
+**Films that start mid-game (built 2026-12-09, RB-032, RB-033, RB-115).** The engine used to start every film at the
+top of the 1st, 0-0, and only an on-screen scoreboard could correct it. A phone film that starts in the 4th inning
+then had every half-inning labelled wrong, and an outs offset that never healed: halves end on the third out, so an
+offset of one out puts every later switch of batting team one out late, giving plays and runs to the wrong team and
+looking batters up on the wrong roster. Nothing told the owner.
+
+| Part | How |
+|---|---|
+| Setup | Optional `startingSituation` (inning, half, outs 0–2, score, optional occupied bases) on `GameSetup` (`src/api/contract.ts`); the web's "Scoring help" has a "The film starts mid-game" box (`web/src/components/StartingSituationEditor.tsx`). |
+| Engine | `startState(setup)` seeds `scoreGame`; runners already on are `"?"`. A situation equal to the top of the 1st counts as none. With a line score, the half the film starts in is not corrected (its earlier runs are in the entered score). The commentary does not call the first batter on film the leadoff hitter when the half had outs or runners already (`leadoffPlays`). |
+| Review | `scoreGame` lists, as `score` review items: the first break between innings the model reports while the engine's half still has outs to go (no play within `inningBreakSettleSec`, default 10 s, ends it), counting later ones; and, per half-inning, plays that moved a runner from a base the engine had empty. Any review item ends the game `needs_review`. Breaks never change the state: a mound visit or a pitching change could be mistaken for one, and Phase 0 should show how often. |
+
+Not built: re-scoring when the situation is changed after a game is scored (it is stored; re-scoring is RB-068), and
+telling the script writer that earlier innings are not on film.
 
 ## web: internal design
 

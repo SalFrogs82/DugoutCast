@@ -34,6 +34,16 @@ const runsArray = z.array(z.number().int().min(0).max(99).nullable()).max(30);
 export const LineScoreSchema = z.object({ away: runsArray.default([]), home: runsArray.default([]) });
 export const ScoreSchema = z.object({ home: z.number().int().min(0).max(999), away: z.number().int().min(0).max(999) });
 
+export const StartingSituationSchema = z
+  .object({
+    inning: z.number().int().min(1).max(30),
+    half: z.enum(HALVES),
+    outs: z.number().int().min(0).max(2),
+    score: ScoreSchema,
+    runners: z.object({ first: z.boolean(), second: z.boolean(), third: z.boolean() }).strict().optional(),
+  })
+  .strict();
+
 const rosterUnique = (roster: { jersey: string }[]) => new Set(roster.map((r) => Number(r.jersey))).size === roster.length;
 
 export const GameSetupSchema = z
@@ -57,6 +67,8 @@ export const GameSetupSchema = z
       .trim()
       .refine((s) => parseClock(s) !== null, "use MM:SS or H:MM:SS")
       .optional(),
+    // RB-032: where the game stands at the film's first pitch when the film starts mid-game.
+    startingSituation: StartingSituationSchema.optional(),
     lineScore: LineScoreSchema.optional(),
     finalScore: ScoreSchema.optional(),
     tiebreakerRunner: z.boolean().default(true),
