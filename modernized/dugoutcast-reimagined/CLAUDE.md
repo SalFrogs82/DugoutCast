@@ -69,9 +69,9 @@ one scored game, and `--sample` does it on a scripted seven-inning game with no 
 wrapped in `it.fails("RB-0xx …")` (it runs and is reported as an expected failure); flipping it to `it` is the
 definition of done. Never `it.skip` a rule. AI is always a fake in tests; FFmpeg tests generate tiny `lavfi` fixtures.
 
-**Status (2026-12-09, after mid-game films):** 256 tests (server 141, web 101, db 14; the db suite was last run
-2026-12-03, and locally it needs a database role that may create databases): 234 pass, 22 expected failures covering
-11 pending rules; all 76 spec rules have a test. The live
+**Status (2026-12-09, after mid-game films):** 256 tests (server 141, web 101, db 14; the db suite needs a database
+role that may create databases): 234 pass, 22 expected failures covering 11 pending rules; all 76 spec rules have a
+test. The live
 suite (4 tests: Gemini, Claude, ElevenLabs ×2) skips without `RUN_LIVE_TESTS=1` and the keys; the ElevenLabs part
 passed against the real API on 2026-12-07. The whole server pipeline runs end to end
 (`ingest → playback ∥ analyze → score → commentate → assemble → render`), on fakes in the acceptance suite and once on
